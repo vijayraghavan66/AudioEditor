@@ -10,6 +10,10 @@ The baseline contains multitrack audio/MIDI and mix editing, localhost project p
 - Fetch before integrating and push fast-forward updates only. If the remote has advanced, reconcile it without rewriting history. Never force-push.
 - Keep all real projects, generated media, downloads and runtime backups out of Git. Sample usage rights do not automatically grant redistribution rights; do not add third-party recordings or instrument banks to the repository.
 
+## Latest development checkpoint
+
+Added opt-in acquisition and local registration of ten checksum-pinned CC0 starter recordings. The downloaded files stay outside Git; the 20–30 GB library is neither needed nor indexed by this feature.
+
 ## Known limitations
 
 The instrument set is sparse, the project shelf stores snapshots of a single active arrangement, and the editor has no video proxy generator or large-session virtualization. Effects exports are not automatically loudness-mastered. Human speaker playback, long-session performance and creative quality of an original film score are not certified by tests.

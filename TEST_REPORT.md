@@ -1,5 +1,9 @@
 # Test report
 
+## Starter instrument acquisition (`develop`)
+
+Verified the download and SHA-256 of all ten upstream CC0 files in an isolated workspace. Re-running acquisition verified the existing copies; first registration returned ten assets and a repeat registered zero duplicates. The browser/API suite passed all 22 checks, and both format unit tests passed without requiring the library.
+
 ## Initial GitHub baseline
 
 Verified on Apple M5 with Node 26.7.0, Google Chrome, and FFmpeg/FFprobe 9.0.1. Run from the checkout root:

@@ -24,6 +24,8 @@ On macOS this opens `http://127.0.0.1:4317`. Pass `npm start -- --no-open` for a
 
 A fresh checkout opens an empty project. Import your own media, or use the optional synthetic starter. Tests generate their own tones with `scripts/fixture.mjs` and synthetic picture with FFmpeg. They do not need the sample library. No personal projects or recordings are distributed.
 
+For optional recorded instruments, run `node scripts/acquire-starter.mjs` from the checkout. It fetches ten CC0 recordings from pinned upstream revisions, verifies each SHA-256, and stores the files and attribution in ignored `samples/cinescore-starter/`. Restart the studio to register them, or run `node scripts/install-library.mjs` against the running studio on the same `PORT`. The full sample library is not indexed or required for this workflow.
+
 ## Codex control
 
 Start with the [AI client and CLI guide](MODEL-GUIDE.md), which covers Codex MCP setup, tool schemas and atomic batches. Use **Activity** to see what was actually committed.

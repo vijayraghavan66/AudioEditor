@@ -1,15 +1,19 @@
 import {readFile} from 'node:fs/promises';
-import {openAsBlob} from 'node:fs';
+import {openAsBlob,realpathSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 const origin=`http://127.0.0.1:${process.env.PORT||4317}`;
 const libraries=['vsco-ce','vcsl'];
 export async function installLibrary(){
  let total=0;
- for(const library of libraries)total+=await installFrom(new URL(`../../assets/samples/${library}/`,import.meta.url));
+ for(const library of libraries){
+  const local=await installFrom(new URL(`../samples/cinescore-starter/${library}/`,import.meta.url));
+  total+=local??await installFrom(new URL(`../../assets/samples/${library}/`,import.meta.url))??0;
+ }
  return total;
 }
 async function installFrom(dir){
- let manifest;try{manifest=JSON.parse(await readFile(new URL('manifest.json',dir),'utf8'));}catch(e){if(e.code==='ENOENT')return 0;throw e;}
+ let manifest;try{manifest=JSON.parse(await readFile(new URL('manifest.json',dir),'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}
  const {token}=await (await fetch(`${origin}/api/session`)).json();
  const existing=new Set((await (await fetch(`${origin}/api/assets`)).json()).map(a=>a.id));let added=0;
  for(const row of manifest.sources){
@@ -23,4 +27,4 @@ async function installFrom(dir){
  }
  return added;
 }
-if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1])try{console.log(`Registered ${await installLibrary()} local samples`);}catch(e){console.error(e.message);process.exitCode=1;}
+if(process.argv[1]&&fileURLToPath(import.meta.url)===realpathSync(process.argv[1]))try{console.log(`Registered ${await installLibrary()} local samples`);}catch(e){console.error(e.message);process.exitCode=1;}
