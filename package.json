@@ -1,0 +1,28 @@
+{
+  "name": "cinescore-studio",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "node scripts/qa.mjs",
+    "start": "node scripts/start.mjs",
+    "studio": "node scripts/studio.mjs",
+    "test:unit": "node --test tests/formats.test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "license": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/LICENSE",
+  "sources": [
+    {
+      "file": "Anvil_Hit1_v2_Sum.wav",
+      "name": "VSCO Anvil.wav",
+      "pitch": 52,
+      "group": "percussion",
+      "source": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Percussion/Anvil_Hit1_v2_Sum.wav",
+      "license": "CC0-1.0",
+      "attribution": "Versilian Studios / VSCO 2 Community Edition",
+      "sha256": "dfef593c86cb8ce18ee38b249dffc07f7c5ebb176ec827530bb3f80ce5aaec7d"
+    },
+    {
+      "file": "BDrumNewhit_v4_rr1_Sum.wav",
+      "name": "VSCO Orchestral Bass Drum Medium.wav",
+      "pitch": 36,
+      "group": "percussion",
+      "source": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Percussion/BDrumNewhit_v4_rr1_Sum.wav",
+      "license": "CC0-1.0",
+      "attribution": "Versilian Studios / VSCO 2 Community Edition",
+      "sha256": "7d8603e6802b51bc5acd3f73275f8e6408c7f2ccdd36d1a55b27e74034101589"
+    },
+    {
+      "file": "BDrumNewhit_v5_rr1_Sum.wav",
+      "name": "VSCO Orchestral Bass Drum Hard.wav",
+      "pitch": 36,
+      "group": "percussion",
+      "source": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Percussion/BDrumNewhit_v5_rr1_Sum.wav",
+      "license": "CC0-1.0",
+      "attribution": "Versilian Studios / VSCO 2 Community Edition",
+      "sha256": "642aaf3375eaff1307973f7de3ccbf74d18e71fb3cf9412e021b08fc3bf1981c"
+    },
+    {
+      "file": "Player_dyn2_rr1_012.wav",
+      "name": "VSCO Upright Piano MIDI 45.wav",
+      "pitch": 45,
+      "group": "piano",
+      "source": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Keys/Upright%20Piano/Player_dyn2_rr1_012.wav",
+      "license": "CC0-1.0",
+      "attribution": "Simon Dalzell (Ivy Audio) and Versilian Studios",
+      "sha256": "9accd92b779985736589d7bf25b93f1d6d508830d2f2aad3e76a481549cc1ca2"
+    },
+    {
+      "file": "Player_dyn2_rr1_020.wav",
+      "name": "VSCO Upright Piano MIDI 61.wav",
+      "pitch": 61,
+      "group": "piano",
+      "source": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Keys/Upright%20Piano/Player_dyn2_rr1_020.wav",
+      "license": "CC0-1.0",
+      "attribution": "Simon Dalzell (Ivy Audio) and Versilian Studios",
+      "sha256": "dc314226819e7af0768cd7fc08933f5e5b550083145e05af630fd7556f4d3913"
+    },
+    {
+      "file": "Player_dyn2_rr1_026.wav",
+      "name": "VSCO Upright Piano MIDI 73.wav",
+      "pitch": 73,
+      "group": "piano",
+      "source": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Keys/Upright%20Piano/Player_dyn2_rr1_026.wav",
+      "license": "CC0-1.0",
+      "attribution": "Simon Dalzell (Ivy Audio) and Versilian Studios",
+      "sha256": "4e668e75c3922c79ef06bd46806224dbf8dbfa0be1569847a1cd17e573a967ec"
+    }
+  ]
+}

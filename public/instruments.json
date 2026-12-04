@@ -1,0 +1,59 @@
+{
+  "piano": [
+    {
+      "name": "VSCO Upright Piano MIDI 45.wav",
+      "pitch": 45,
+      "asset": "9accd92b779985736589d7bf25b93f1d6d508830d2f2aad3e76a481549cc1ca2"
+    },
+    {
+      "name": "VSCO Upright Piano MIDI 61.wav",
+      "pitch": 61,
+      "asset": "dc314226819e7af0768cd7fc08933f5e5b550083145e05af630fd7556f4d3913"
+    },
+    {
+      "name": "VSCO Upright Piano MIDI 73.wav",
+      "pitch": 73,
+      "asset": "4e668e75c3922c79ef06bd46806224dbf8dbfa0be1569847a1cd17e573a967ec"
+    }
+  ],
+  "percussion": [
+    {
+      "name": "VSCO Anvil.wav",
+      "pitch": 52,
+      "asset": "dfef593c86cb8ce18ee38b249dffc07f7c5ebb176ec827530bb3f80ce5aaec7d"
+    },
+    {
+      "name": "VSCO Orchestral Bass Drum Hard.wav",
+      "pitch": 36,
+      "asset": "642aaf3375eaff1307973f7de3ccbf74d18e71fb3cf9412e021b08fc3bf1981c"
+    }
+  ],
+  "frameDrum": [
+    {
+      "name": "VCSL Frame Drum.wav",
+      "pitch": 61,
+      "asset": "e0fa5a60d459df12fa2e79080fc2db514e58a70a47d3300c5363d6ad113dfd0c"
+    }
+  ],
+  "gong": [
+    {
+      "name": "VCSL Gong.wav",
+      "pitch": 60,
+      "asset": "7e520ad14acda55db7906984f7efc2430961419435d951f55c8cdd9cd7a71108"
+    }
+  ],
+  "marimba": [
+    {
+      "name": "VCSL Marimba.wav",
+      "pitch": 41,
+      "asset": "484de6300831ebb267a867a4c435567bacfb77aed953f317fde5b1c312bafac4"
+    }
+  ],
+  "timpani": [
+    {
+      "name": "VCSL Timpani.wav",
+      "pitch": 42,
+      "asset": "b51d81444425e1ba0c09d94dbdc384a8cd4b4681c42959cc8676ccaf6d6ea793"
+    }
+  ]
+}

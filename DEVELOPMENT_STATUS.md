@@ -1,0 +1,15 @@
+# Development status
+
+The baseline contains multitrack audio/MIDI and mix editing, localhost project persistence and recovery, synchronized picture preview and cues, browser exports, and revision-safe CLI/MCP editing and export. The optional synthetic starter is not the original villain score. The original sources are not included.
+
+## Branch and publication policy
+
+- `main` holds the published baseline. `develop` is the lead integrator's active branch.
+- Give each independent agent a scoped branch or isolated worktree off `develop`; agree on file ownership first. Agents hand back a diff or commit and tests. Only the lead integrator publishes integrated `develop` checkpoints.
+- Before each push: review the staged diff, check for secrets, personal paths, user data, binaries and license restrictions, and run relevant tests. Use descriptive commits. Update this status and the test report with meaningful milestones.
+- Fetch before integrating and push fast-forward updates only. If the remote has advanced, reconcile it without rewriting history. Never force-push.
+- Keep all real projects, generated media, downloads and runtime backups out of Git. Sample usage rights do not automatically grant redistribution rights; do not add third-party recordings or instrument banks to the repository.
+
+## Known limitations
+
+The instrument set is sparse, the project shelf stores snapshots of a single active arrangement, and the editor has no video proxy generator or large-session virtualization. Effects exports are not automatically loudness-mastered. Human speaker playback, long-session performance and creative quality of an original film score are not certified by tests.

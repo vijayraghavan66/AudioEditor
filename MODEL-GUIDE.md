@@ -1,0 +1,46 @@
+# Use CineScore with an AI client
+
+Start CineScore Studio before connecting your AI client. The client may run locally while using its own model provider. The studio does not transmit media to that provider; the client can choose what tool results it exposes to its model. Enable this bridge only for a client you trust with the current arrangement and its metadata. Plain browser use never requires this connection.
+
+## Codex and other MCP clients
+
+```sh
+cd AudioEditor  # or your local checkout
+codex mcp add cinescore -- node "$PWD/scripts/mcp.mjs"
+```
+
+Start a new Codex session after registration. Other MCP clients can start `node` with the absolute path to `scripts/mcp.mjs` as an argument, using stdio transport. Use the `PORT` environment variable only if the studio is listening on a nondefault port. The server is loopback-only and the bridge does not expose filesystem reads, arbitrary commands, or the write credential to the model.
+
+Try: “Read the current CineScore project. Keep the existing audio intact. Add a live MIDI track called Reveal with an original four-note idea around the playhead time I supply, and add a cue at the same time. Report the resulting revision.”
+
+## CLI and atomic batches
+
+```sh
+npm run --silent studio -- get
+npm run --silent studio -- assets
+npm run --silent studio -- schema
+npm run --silent studio -- upload /absolute/path/to/a-recording.wav
+```
+
+Use the latest `revision` value in your batch, not the illustration below. Declare track IDs explicitly so later operations in the same batch can reference them. Times are seconds; gain and velocity are linear. `schema` gives the exact operations and arguments, including routing to the correct track, MIDI note editing, and placement by registered audio ID.
+
+```json
+{
+  "revision": 0,
+  "label": "Add a reveal cue and sketch",
+  "operations": [
+    {"op":"add_track","id":"reveal","name":"Reveal","kind":"midi","instrument":"triangle"},
+    {"op":"add_note","track":"reveal","pitch":62,"start":2,"duration":0.75,"velocity":0.8},
+    {"op":"mix_track","track":"reveal","gain":0.4,"pan":0},
+    {"op":"add_cue","name":"Reveal","time":2}
+  ]
+}
+```
+
+Save that as `batch.json`, then run `npm run --silent studio -- apply batch.json`. Use `apply -` to read stdin. A successful batch creates one durable revision and appears in **Activity**. If any operation is invalid, nothing is committed. If another edit won the race, inspect the new state and replan rather than retrying unchanged. Clip and note removals require `allowRemoval: true`; clients should get explicit human approval first. Restore committed model edits through **Export → Version history**. For advanced whole-project settings, the existing low-level `get`/`put` workflow remains available to trusted local scripts; use a versioned snapshot and inspect the diff before submission.
+
+The `export_project` tool renders the saved revision using the same Web Audio engine as the browser. It supports `wav`, `mp3`, `stems`, `mp4`, and `bundle`; it writes a new file under `../exports/` relative to the checkout root and returns its path. Pass `range: "loop"` for a selected audio region. For movies, set `soundtrack` to `music`, `source`, or `combined`. Install the workspace dependencies with `npm ci`; automated export needs Google Chrome and MP3/MP4 also need FFmpeg. From a terminal, use `npm run studio -- export wav REVISION`, substituting the actual revision.
+
+Use the project shelf tools to list named copies, save the current revision under a name, and reopen a copy. Reopening requires the exact current revision and `approved: true` after human confirmation; it makes a new revision, so the previous arrangement stays in history. The shelf references local assets rather than making a backup; export a project bundle to move or back up media.
+
+The bridge does not upload a file by path or report a live browser playhead. Import media via the browser or CLI. The service has one open arrangement per runtime. An externally committed revision is not added to browser undo; it is recoverable via version history.

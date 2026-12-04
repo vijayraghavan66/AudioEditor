@@ -1,0 +1,36 @@
+{
+  "sources": [
+    {
+      "file": "HDrumL_Hit_v3_rr1_Sum.wav",
+      "name": "VCSL Frame Drum.wav",
+      "sha256": "e0fa5a60d459df12fa2e79080fc2db514e58a70a47d3300c5363d6ad113dfd0c",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/b6e6ac82d22248edee98a0bde185eb9ef6d439ad/Membranophones/Struck%20Membranophones/Frame%20Drum/HDrumL_Hit_v3_rr1_Sum.wav",
+      "license": "CC0-1.0",
+      "attribution": "Versilian Studios LLC / Versilian Community Sample Library"
+    },
+    {
+      "file": "gong_mf.wav",
+      "name": "VCSL Gong.wav",
+      "sha256": "7e520ad14acda55db7906984f7efc2430961419435d951f55c8cdd9cd7a71108",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/b6e6ac82d22248edee98a0bde185eb9ef6d439ad/Idiophones/Struck%20Idiophones/Gong%201/gong_mf.wav",
+      "license": "CC0-1.0",
+      "attribution": "Versilian Studios LLC / Versilian Community Sample Library"
+    },
+    {
+      "file": "Marimba_hit_Outrigger_F1_med_01.wav",
+      "name": "VCSL Marimba.wav",
+      "sha256": "484de6300831ebb267a867a4c435567bacfb77aed953f317fde5b1c312bafac4",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/b6e6ac82d22248edee98a0bde185eb9ef6d439ad/Idiophones/Struck%20Idiophones/Marimba/Marimba_hit_Outrigger_F1_med_01.wav",
+      "license": "CC0-1.0",
+      "attribution": "Versilian Studios LLC / Versilian Community Sample Library"
+    },
+    {
+      "file": "Timpani1_Hit_v4_rr1_Sum.wav",
+      "name": "VCSL Timpani.wav",
+      "sha256": "b51d81444425e1ba0c09d94dbdc384a8cd4b4681c42959cc8676ccaf6d6ea793",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/b6e6ac82d22248edee98a0bde185eb9ef6d439ad/Membranophones/Struck%20Membranophones/Timpani%201/Hit/Timpani1_Hit_v4_rr1_Sum.wav",
+      "license": "CC0-1.0",
+      "attribution": "Versilian Studios LLC / Versilian Community Sample Library"
+    }
+  ]
+}
