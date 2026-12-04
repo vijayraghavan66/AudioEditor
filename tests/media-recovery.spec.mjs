@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { mkdir, readFile, rename, rmdir, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, readFile, rename, rmdir, symlink, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 for (const method of ['GET', 'HEAD']) {
@@ -48,5 +48,23 @@ for (const method of ['GET', 'HEAD']) {
     expect((await blocked.json()).error).toMatch(/blocked by a folder/i);
     await rmdir(file);
     expect((await upload()).status()).toBe(201);
+
+    // An incorrect local restore can leave an asset slot pointing to itself.
+    await unlink(file);
+    await symlink(id, file);
+    const damaged = await read({});
+    expect(damaged.status()).toBe(422);
+    if (method === 'GET') expect((await damaged.json()).error).toMatch(/re-import the original/i);
+    expect((await read({ Range: 'bytes=0-3' })).status()).toBe(422);
+    const damagedDelivery = await request.post(`/api/delivery?format=wav&mode=source&asset=${id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(damagedDelivery.status()).toBe(422);
+    expect((await damagedDelivery.json()).error).toMatch(/re-import the original/i);
+    expect((await upload()).status()).toBe(201);
+    const recovered = await read({ Range: 'bytes=0-3' });
+    expect(recovered.status()).toBe(206);
+    expect(recovered.headers()['content-range']).toBe(`bytes 0-3/${bytes.length}`);
+    if (method === 'GET') expect(await recovered.body()).toEqual(bytes.subarray(0, 4));
   });
 }

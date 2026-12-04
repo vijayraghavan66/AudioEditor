@@ -1,5 +1,9 @@
 # Test report
 
+## Media API recovery (`develop`)
+
+Reproduced HTTP 500 for GET and HEAD against a registered asset replaced by a self-referencing symlink. The regression now checks HTTP 422 for normal reads, range reads and source delivery, then checks HTTP 206 and the original bytes after re-import. Existing missing-file, truncated-file and concurrent repair checks still pass. The full isolated suite passed 22 browser/API checks and 2 format unit tests after synchronizing a drum sequencer assertion with the browser redraw. No production media or saves were used.
+
 ## Starter instrument acquisition (`develop`)
 
 Verified the download and SHA-256 of all ten upstream CC0 files in an isolated workspace. Re-running acquisition verified the existing copies; first registration returned ten assets and a repeat registered zero duplicates. The browser/API suite passed all 22 checks, and both format unit tests passed without requiring the library.

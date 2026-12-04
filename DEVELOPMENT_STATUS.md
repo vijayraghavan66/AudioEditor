@@ -12,6 +12,8 @@ The baseline contains multitrack audio/MIDI and mix editing, localhost project p
 
 ## Latest development checkpoint
 
+Managed-media reads and source-delivery validation now reject damaged asset entries, including symlinks, with HTTP 422 and exact-file recovery guidance instead of an HTTP 500. Re-import uses the existing asset ID, so clips keep their references.
+
 Added opt-in acquisition and local registration of ten checksum-pinned CC0 starter recordings. The downloaded files stay outside Git; the 20–30 GB library is neither needed nor indexed by this feature.
 
 ## Known limitations

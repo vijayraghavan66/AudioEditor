@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createReadStream, mkdirSync, readFileSync } from 'node:fs';
+import { constants, createReadStream, mkdirSync, readFileSync } from 'node:fs';
 import { link, lstat, mkdtemp, open, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
@@ -481,16 +481,7 @@ async function deliver(req, res) {
     directory = await mkdtemp(resolve(runtimeDir, '.delivery-'));
     const score = resolve(directory, 'score.wav');
     const output = resolve(directory, `delivery.${options.format}`);
-    if (options.asset) {
-      try {
-        const disk = await stat(options.asset);
-        if (!disk.isFile() || disk.size !== options.assetSize) throw new HttpError(422, 'Asset file is damaged. Re-import the original file to restore it.');
-      } catch (error) {
-        if (['ENOENT', 'ENOTDIR'].includes(error.code)) throw new HttpError(404, 'Asset file is missing. Re-import the original file to restore it.');
-        if (storageDenied(error)) throw new HttpError(403, 'CineScore cannot read the asset. Check local file permissions.');
-        throw error;
-      }
-    }
+    if (options.asset) await (await openAssetFile(options.asset, options.assetSize)).close();
     await receiveScore(req, score, options.mode !== 'source');
     try { await renderDelivery(options, score, output, directory, controller.signal); }
     catch (error) {
@@ -539,42 +530,47 @@ function rangeOf(header, size) {
   return start <= end ? { start, end } : null;
 }
 
-async function serveFile(req, res, file, size, type, media = false) {
-  const headers = { 'Content-Type': type, 'Content-Length': size };
-  if (type === 'application/json') headers['Content-Disposition'] = 'attachment';
-  let status = 200;
-  let range;
-  if (media) {
-    headers['Accept-Ranges'] = 'bytes';
-    headers['Content-Security-Policy'] = 'sandbox';
-    if (req.headers.range !== undefined) {
-      range = rangeOf(req.headers.range, size);
-      if (!range) {
-        res.writeHead(416, { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${size}` });
-        res.end();
-        return;
-      }
-      status = 206;
-      headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`;
-      headers['Content-Length'] = range.end - range.start + 1;
-    }
-  }
-
+async function openAssetFile(file, size) {
+  const damaged = () => new HttpError(422, 'Asset file is damaged. Re-import the original file to restore it.');
   let handle;
   try {
-    handle = await open(file);
+    // Managed slots contain regular files, never symlinks. Non-blocking open
+    // lets us reject a replaced FIFO without waiting for a writer.
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const disk = await handle.stat();
+    if (!disk.isFile() || disk.size !== size) throw damaged();
+    return handle;
   } catch (error) {
-    if (media && ['ENOENT', 'ENOTDIR'].includes(error.code)) {
+    await handle?.close();
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) {
       throw new HttpError(404, 'Asset file is missing. Re-import the original file to restore it.');
     }
-    if (media && storageDenied(error)) throw new HttpError(403, 'CineScore cannot read the asset. Check local file permissions.');
+    if (['ELOOP', 'EMLINK'].includes(error.code)) throw damaged();
+    if (storageDenied(error)) throw new HttpError(403, 'CineScore cannot read the asset. Check local file permissions.');
     throw error;
   }
+}
+
+async function serveFile(req, res, file, size, type, media = false) {
+  const handle = media ? await openAssetFile(file, size) : await open(file);
   try {
+    const headers = { 'Content-Type': type, 'Content-Length': size };
+    if (type === 'application/json') headers['Content-Disposition'] = 'attachment';
+    let status = 200;
+    let range;
     if (media) {
-      const disk = await handle.stat();
-      if (!disk.isFile() || disk.size !== size) {
-        throw new HttpError(422, 'Asset file is damaged. Re-import the original file to restore it.');
+      headers['Accept-Ranges'] = 'bytes';
+      headers['Content-Security-Policy'] = 'sandbox';
+      if (req.headers.range !== undefined) {
+        range = rangeOf(req.headers.range, size);
+        if (!range) {
+          res.writeHead(416, { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${size}` });
+          res.end();
+          return;
+        }
+        status = 206;
+        headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`;
+        headers['Content-Length'] = range.end - range.start + 1;
       }
     }
     res.writeHead(status, headers);

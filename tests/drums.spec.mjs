@@ -23,6 +23,8 @@ test('drum step sequencer writes and clears arrangement MIDI notes', async ({ pa
   await expect.poll(async () => (await (await request.get('/api/project')).json()).project.tracks[0].notes.length).toBe(1);
   await page.getByRole('gridcell', { name: 'Closed hat step 5', exact: true }).click();
   await expect.poll(async () => (await (await request.get('/api/project')).json()).project.tracks[0].notes.length).toBe(2);
+  // Wait for the grid redraw before focusing a field that the redraw replaces.
+  await expect(page.getByRole('gridcell', { name: 'Closed hat step 5', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
   const bar=page.getByRole('spinbutton', { name: 'Drum pattern bar' });
   await bar.fill('2');
