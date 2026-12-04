@@ -16,6 +16,8 @@ Added windowed arrangement rendering, shared decode caching, local sample search
 
 ### Earlier checkpoints
 
+The responsive UI checkpoint `480fc80` is integrated on `develop`. It keeps project actions grouped at compact widths, improves Inspector sizing, adds semantic workspace landmarks and a keyboard skip link, and preserves the existing editor selectors. The 1440×900 and 1024×768 browser checks passed.
+
 Managed-media reads and source-delivery validation now reject damaged asset entries, including symlinks, with HTTP 422 and exact-file recovery guidance instead of an HTTP 500. Re-import uses the existing asset ID, so clips keep their references.
 
 Added opt-in acquisition and local registration of ten checksum-pinned CC0 starter recordings. The downloaded files stay outside Git; the 20–30 GB library is neither needed nor indexed by this feature.

@@ -1,5 +1,12 @@
 # Test report
 
+## Responsive UI checkpoint (`480fc80`)
+
+- `npm run test:unit`: 12 passed.
+- `npm test`: 28 browser/API tests passed; 1 opt-in long playback soak skipped by default.
+- The visual acceptance test passed at 1440×900 and 1024×768. The compact screenshot check covers the project-action header and Inspector fields. UI workstream screenshots are under `.worktrees/ui/test-results/visual-studio-studio-contr-abf0b--desktop-and-compact-widths/` while that worktree is retained.
+- `git diff --check` passed. The checkpoint changes only `public/index.html`, `public/layout.css`, and `public/studio.css`; no samples or runtime data were staged.
+
 ## Large-session and workspace checkpoint
 
 - Preserved the original 22 browser/API and 2 unit checks. Added checks for timeline windowing (240 tracks), independent project heads and stale writes, catalogue and preview, video proxies, loudness and mastering, decode sharing and bounds, SFZ onboarding, compact layout, and a configurable synthetic soak.
