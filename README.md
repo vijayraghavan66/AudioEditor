@@ -24,7 +24,7 @@ On macOS this opens `http://127.0.0.1:4317`. Pass `npm start -- --no-open` for a
 
 A fresh checkout opens an empty project. Import your own media, or use the optional synthetic starter. Tests generate their own tones with `scripts/fixture.mjs` and synthetic picture with FFmpeg. They do not need the sample library. No personal projects or recordings are distributed.
 
-For optional recorded instruments, run `node scripts/acquire-starter.mjs` from the checkout. It fetches ten CC0 recordings from pinned upstream revisions, verifies each SHA-256, and stores the files and attribution in ignored `samples/cinescore-starter/`. Restart the studio to register them, or run `node scripts/install-library.mjs` against the running studio on the same `PORT`. The full sample library is not indexed or required for this workflow.
+For optional recorded instruments, run `node scripts/acquire-starter.mjs` from the checkout. It fetches ten CC0 recordings from pinned upstream revisions, verifies each SHA-256, and stores the files and attribution in ignored `samples/cinescore-starter/`. Restart the studio to register them, or run `node scripts/install-library.mjs` against the running studio on the same `PORT`. The separate **Browse local samples** control lists supported recordings in local `samples/`, with paginated search, on-demand preview, and placement at the playhead. It is not required for the starter workflow. See [SFZ instrument onboarding](docs/SFZ-ONBOARDING.md) for custom multisamples.
 
 ## Codex control
 
@@ -59,3 +59,7 @@ Export the score as WAV, then run `node scripts/mux-score.mjs ORIGINAL.mp4 SCORE
 The studio preserves old databases. First launch creates a snapshot of the current project; revisions that predate the history feature cannot be retrieved from the new snapshots table.
 
 See [development status](DEVELOPMENT_STATUS.md) for remaining limitations. Third-party dependencies are recorded in the lockfile, and sample provenance manifests in `reports/` are metadata only, not permission to redistribute other sample packs.
+
+## Large sessions and delivery
+
+Use **Projects** to create and switch between autosaved projects. Named copies remain available as snapshots. To opt into silent picture proxies for preview and thumbnails, open `/?pictureProxy=1`; source-audio monitoring and movie delivery still use the original. **Export → Analyze loudness** measures the unmastered mix. WAV and MP3 can optionally target −16 LUFS / −1 dBTP; stems remain unmastered.

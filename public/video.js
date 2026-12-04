@@ -1,3 +1,4 @@
+import {pictureSourceUrl} from './picture-tools.js';
 /** @typedef {{fps: number, video: {asset: string, start: number} | null}} PictureProject */
 
 /** Follow the project transport with a supplied video element. */
@@ -22,6 +23,11 @@ export class VideoSync {
     const muted = mode !== 'source';
     if (this.#video.muted === muted) return;
     this.#video.muted = muted;
+    if (this.#asset) {
+      const original = `/api/assets/${encodeURIComponent(this.#asset)}`;
+      const target = muted ? pictureSourceUrl(this.#asset) : original;
+      if (new URL(target, location.href).href !== this.#video.src) this.#video.src = target;
+    }
     this.#playRequest = null;
     this.#updatePlayback();
   }
@@ -42,7 +48,11 @@ export class VideoSync {
       this.#playRequest = null;
       this.#asset = asset;
       if (asset) {
-        this.#video.src = `/api/assets/${encodeURIComponent(asset)}`;
+        const original = `/api/assets/${encodeURIComponent(asset)}`;
+        this.#video.src = this.#video.muted ? pictureSourceUrl(asset) : original;
+        this.#video.onerror = () => {
+          if (this.#asset === asset && this.#video.src.endsWith('/picture-proxy')) this.#video.src = original;
+        };
       } else {
         this.#video.removeAttribute('src');
         this.#video.load();

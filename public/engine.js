@@ -1,3 +1,5 @@
+import {decodeAudioAsset, invalidateAudioAsset} from './audio-cache.js';
+
 const LOOKAHEAD = 0.15;
 const TICK_MS = 25;
 const OSCILLATORS = ['sine', 'triangle', 'square', 'sawtooth'];
@@ -442,6 +444,7 @@ export class Engine {
   #audio;
   #samples = new Float32Array(1024);
   #buffers = new Map();
+  #bufferBytes = 0;
   #pending = new Map();
   #position = 0;
   #run = null;
@@ -458,13 +461,16 @@ export class Engine {
   #decode(id, context, buffers = this.#buffers, jobs = this.#pending) {
     if (buffers.has(id)) return Promise.resolve(buffers.get(id));
     if (jobs.has(id)) return jobs.get(id);
-    const pending = fetch(`/api/assets/${encodeURIComponent(id)}`)
-      .then(response => {
-        if (!response.ok) throw new Error(`Could not load audio asset ${id} (HTTP ${response.status})`);
-        return response.arrayBuffer();
-      })
-      .then(bytes => context.decodeAudioData(bytes))
+    const pending = decodeAudioAsset(id, context)
       .then(buffer => {
+        if (buffers === this.#buffers) {
+          const bytes = buffer.numberOfChannels * buffer.length * 4;
+          while (this.#bufferBytes + bytes > 512 * 1024 * 1024 && buffers.size) {
+            this.forgetAsset(buffers.keys().next().value, false);
+          }
+          if (bytes > 512 * 1024 * 1024) return buffer;
+          this.#bufferBytes += bytes;
+        }
         buffers.set(id, buffer);
         return buffer;
       })
@@ -474,24 +480,31 @@ export class Engine {
   }
 
   #prepare(project) {
-    const missing = [...assetIds(project)].filter(id => !this.#buffers.has(id));
+    const needed = [...assetIds(project)], missing = needed.filter(id => !this.#buffers.has(id));
+    const already = needed.filter(id => this.#buffers.has(id));
     if (!missing.length) return Promise.resolve(false);
     const context = this.#context();
     return Promise.allSettled(missing.map(id => this.#decode(id, context)))
-      .then(results => results.some(result => result.status === 'fulfilled'));
+      .then(results => {
+        const loaded = already.concat(missing.filter((_,i)=>results[i].status==='fulfilled'));
+        if (loaded.some(id=>!this.#buffers.has(id))) throw Error('This session exceeds the 512 MiB live decoded-audio budget. Shorten or consolidate long source recordings.');
+        return loaded.length>already.length;
+      });
   }
 
   /** Drop a cached decode after the original file is repaired on disk. */
-  forgetAsset(id) {
+  forgetAsset(id, invalidate = true) {
+    const old=this.#buffers.get(id);
+    if(old) this.#bufferBytes-=old.numberOfChannels*old.length*4;
     this.#buffers.delete(id);
+    if(invalidate) invalidateAudioAsset(id);
   }
 
-  /** Replace the project, reset the transport, and preload its audio assets. */
+  /** Replace the project and reset the transport without decoding its assets. */
   async load(project) {
     this.stop();
     this.#project = structuredClone(project);
     this.#key = scheduleKey(this.#project);
-    await this.#prepare(this.#project);
   }
 
   /** Resume playback from the current timeline position. */
@@ -550,13 +563,14 @@ export class Engine {
     this.#project = snapshot;
     this.#key = key;
     this.#position = clamp(position, 0, extent(snapshot));
+    const wasRunning = !!this.#run;
     if (this.#run) {
       if (key === previousKey) mixTracks(snapshot, this.#run.graph);
-      else this.#start(this.#position);
+      else this.#clearRun();
     }
-    return this.#prepare(snapshot).then(loaded => {
-      if (loaded && this.#project === snapshot && this.playing) this.#start(this.time);
-    });
+    return wasRunning ? this.#prepare(snapshot).then(loaded => {
+      if (this.#project === snapshot && (loaded || key !== previousKey)) this.#start(this.#position);
+    }) : Promise.resolve();
   }
 
   #start(position) {

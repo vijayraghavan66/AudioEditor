@@ -16,6 +16,9 @@ export function mountProjectShelf({ el, api, project, token, inform }) {
   const dialog = el('dialog', { class: 'studio-dialog project-shelf', 'aria-labelledby': 'project-shelf-title' });
   const status = el('p', { role: 'status', 'aria-live': 'polite' });
   const list = el('div', { class: 'project-shelf-list' });
+  const projects = el('div', { class: 'project-shelf-list' });
+  const newProjectName = el('input', { type: 'text', maxlength: '256', 'aria-label': 'New project name', autocomplete: 'off' });
+  const newProjectButton = el('button', { type: 'button', class: 'primary', text: 'Create new project' });
   const nameInput = el('input', {
     type: 'text', maxlength: '256', required: true,
     'aria-label': 'Name this project copy', autocomplete: 'off',
@@ -61,12 +64,31 @@ export function mountProjectShelf({ el, api, project, token, inform }) {
     }
   }
 
+  function renderProjects(entries) {
+    if (!Array.isArray(entries)) throw new Error('The project manager returned an invalid list.');
+    projects.replaceChildren();
+    if (!entries.length) {
+      projects.append(el('p', { class: 'empty', text: 'No projects yet.' }));
+      return;
+    }
+    for (const entry of entries) {
+      if (typeof entry?.id !== 'string' || typeof entry.name !== 'string') continue;
+      const action = entry.active
+        ? el('small', { text: 'Open now' })
+        : el('button', { type: 'button', text: 'Switch', 'aria-label': `Switch to ${entry.name}`, onclick: () => switchProject(entry) });
+      projects.append(el('div', { class: 'project-shelf-entry' },
+        el('div', {}, el('strong', { text: entry.name }), el('small', { text: `Saved at r${entry.revision}` })), action));
+    }
+  }
+
   async function refresh() {
     if (loading) return;
     loading = true;
     setStatus('Loading named copies…');
     try {
-      renderShelf(await api('shelf'));
+      const [shelfEntries, projectEntries] = await Promise.all([api('shelf'), api('projects')]);
+      renderShelf(shelfEntries);
+      renderProjects(projectEntries);
       setStatus('');
     } catch (error) {
       setStatus('Could not load named copies.');
@@ -74,6 +96,39 @@ export function mountProjectShelf({ el, api, project, token, inform }) {
     } finally {
       loading = false;
     }
+  }
+
+  async function createProject() {
+    const label = newProjectName.value.trim();
+    if (!label) { newProjectName.setCustomValidity('Enter a project name.'); newProjectName.reportValidity(); return; }
+    newProjectName.setCustomValidity('');
+    newProjectButton.disabled = true;
+    try {
+      const current = currentSnapshot();
+      const serverState = await api('project');
+      if (serverState.revision !== current.revision) throw new Error('The project changed in another session. Reload before creating a project.');
+      const copy = { ...current.project, name: label };
+      const result = await api('projects', { method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ globalRevision: current.revision, currentProjectId: serverState.projectId,
+          currentProject: current.project, revision: current.revision, project: copy, label: `Create project: ${label}` }) });
+      setStatus(`Created “${label}” and switched to it.`);
+      dialog.close();
+      return result;
+    } catch (error) { inform(error); setStatus('Could not create the project. The current project was preserved.'); }
+    finally { newProjectButton.disabled = false; }
+  }
+
+  async function switchProject(entry) {
+    try {
+      const current = currentSnapshot();
+      const serverState = await api('project');
+      if (serverState.revision !== current.revision) throw new Error('The project changed in another session. Reload before switching.');
+      await api(`projects/${encodeURIComponent(entry.id)}/activate`, { method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ globalRevision: current.revision, currentProjectId: serverState.projectId,
+          currentProject: current.project, revision: current.revision, label: 'Autosave before project switch' }) });
+      setStatus(`Switched to “${entry.name}”.`);
+      dialog.close();
+    } catch (error) { inform(error); setStatus('Could not switch projects. The current project was preserved.'); }
   }
 
   async function save(event) {
@@ -157,6 +212,9 @@ export function mountProjectShelf({ el, api, project, token, inform }) {
   const closeButton = el('button', { type: 'button', text: 'Close', onclick: () => dialog.close() });
   dialog.append(
     el('h2', { id: 'project-shelf-title', text: 'Project Shelf' }),
+    el('h3', { text: 'Projects' }),
+    el('p', { text: 'Each project keeps its own autosaved head. A new project starts as a copy of the current project.' }),
+    el('div', { class: 'project-shelf-save' }, newProjectName, newProjectButton), projects,
     el('p', { text: 'Save a named copy of any immutable project revision, then reopen it as a new revision.' }),
     saveForm,
     el('h3', { text: 'Saved copies' }), list, status,
@@ -164,6 +222,7 @@ export function mountProjectShelf({ el, api, project, token, inform }) {
   );
   doc.body.append(dialog);
   saveForm.addEventListener('submit', save);
+  newProjectButton.addEventListener('click', createProject);
 
   return {
     open() {

@@ -12,10 +12,14 @@ The baseline contains multitrack audio/MIDI and mix editing, localhost project p
 
 ## Latest development checkpoint
 
+Added windowed arrangement rendering, shared decode caching, local sample search and preview, independent project heads, opt-in video proxies, offline loudness measurement and optional WAV/MP3 mastering. Subset SFZ onboarding is available via the CLI. Import-time and edit-time audio guardrails are documented in the architecture.
+
+### Earlier checkpoints
+
 Managed-media reads and source-delivery validation now reject damaged asset entries, including symlinks, with HTTP 422 and exact-file recovery guidance instead of an HTTP 500. Re-import uses the existing asset ID, so clips keep their references.
 
 Added opt-in acquisition and local registration of ten checksum-pinned CC0 starter recordings. The downloaded files stay outside Git; the 20–30 GB library is neither needed nor indexed by this feature.
 
 ## Known limitations
 
-The instrument set is sparse, the project shelf stores snapshots of a single active arrangement, and the editor has no video proxy generator or large-session virtualization. Effects exports are not automatically loudness-mastered. Human speaker playback, long-session performance and creative quality of an original film score are not certified by tests.
+SoundFont and full SFZ playback are not implemented. Piano-roll interaction is not fully virtualized. The existing 90-second villain score could not be located and was not loaded or replaced. Headless Chrome measurements are not a 120 Hz, multi-hour leak, audio-device underrun, or attended speaker verification.

@@ -3,7 +3,7 @@ import { exportBundle, packFiles } from './portable.js';
 
 export const safeFilename = name => name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 120) || 'CineScore';
 
-export async function renderProject({ project, engine, format, range = 'full', soundtrack = 'music', token, signal, onProgress = () => {} }) {
+export async function renderProject({ project, engine, format, range = 'full', soundtrack = 'music', master = false, token, signal, onProgress = () => {} }) {
   signal?.throwIfAborted();
   if (!['wav', 'mp3', 'mp4', 'stems', 'bundle'].includes(format)) throw Error('Unknown export format');
   if (!['full', 'loop'].includes(range)) throw Error('Unknown export range');
@@ -43,8 +43,8 @@ export async function renderProject({ project, engine, format, range = 'full', s
   }
   const movie = format === 'mp4';
   const bytes = movie && soundtrack === 'source' ? null : await render();
-  if (format === 'wav') return { blob: new Blob([bytes], { type: 'audio/wav' }), filename: `${title}.wav` };
-  const params = new URLSearchParams({ format });
+  if (format === 'wav' && !master) return { blob: new Blob([bytes], { type: 'audio/wav' }), filename: `${title}.wav` };
+  const params = new URLSearchParams({ format, ...(master ? { master: '1' } : {}) });
   if (movie) {
     params.set('asset', project.video.asset);
     params.set('mode', soundtrack);

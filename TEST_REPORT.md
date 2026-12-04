@@ -1,5 +1,15 @@
 # Test report
 
+## Large-session and workspace checkpoint
+
+- Preserved the original 22 browser/API and 2 unit checks. Added checks for timeline windowing (240 tracks), independent project heads and stale writes, catalogue and preview, video proxies, loudness and mastering, decode sharing and bounds, SFZ onboarding, compact layout, and a configurable synthetic soak.
+- On Apple M5 (16 GB), 90 seconds of looping 32 synthetic tracks produced 14 wraps, zero sampled silent frames, 16.7 ms median / 16.8 ms p95 animation intervals, and a 116.7 ms worst interval. Chrome used approximately 48% of one CPU core on average; aggregate Chrome RSS fell from 893 MB to 432 MB in the measured process snapshot (reported values are rounded from KiB). The master meter is sampled on animation frames; this is not a device-level glitch or leak test.
+- Screenshots at 1440×900 and 1024×768 cover the arrangement and compact piano roll. Automated geometry checks and screenshot text review do not replace a full design audit or attended listening.
+- A read-only independent Codex review identified unbounded project complexity and millisecond delivery offset rounding. The API now enforces arrangement limits and resamples source delivery to 48 kHz for sample-based delay. Dependency audit returned zero known vulnerabilities at review time.
+- The real local catalogue indexed 22,639 supported recordings: 2.8 seconds cold, roughly 5 ms cached search. No real session, sample payload, or private path is committed.
+
+Run the optional soak with `CINESCORE_SOAK_SECONDS=90 npm test -- tests/session-benchmark.spec.mjs`.
+
 ## Media API recovery (`develop`)
 
 Reproduced HTTP 500 for GET and HEAD against a registered asset replaced by a self-referencing symlink. The regression now checks HTTP 422 for normal reads, range reads and source delivery, then checks HTTP 206 and the original bytes after re-import. Existing missing-file, truncated-file and concurrent repair checks still pass. The full isolated suite passed 22 browser/API checks and 2 format unit tests after synchronizing a drum sequencer assertion with the browser redraw. No production media or saves were used.

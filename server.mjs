@@ -1,3 +1,5 @@
+import { parseEbuR128 } from './public/loudness.js';
+import { createPictureProxyStore } from './picture-proxy.mjs';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants, createReadStream, mkdirSync, readFileSync } from 'node:fs';
@@ -7,6 +9,7 @@ import { extname, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { createSampleCatalogue } from './sample-catalogue.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = resolve(root, 'public');
@@ -20,6 +23,7 @@ const assetLimit = 512 * 1024 * 1024;
 const storageDenied = error => ['EACCES', 'EPERM', 'EROFS'].includes(error.code);
 const deliveryTimeout = 120_000;
 const deliverySlots = 2;
+const getPictureProxy = createPictureProxyStore(resolve(runtimeDir, 'picture-proxies'));
 
 mkdirSync(assetDir, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(resolve(runtimeDir, 'studio.sqlite'));
@@ -48,6 +52,18 @@ db.exec(`
     name TEXT PRIMARY KEY COLLATE NOCASE,
     revision INTEGER NOT NULL REFERENCES project_history(revision)
   );
+  CREATE TABLE IF NOT EXISTS project_workspace (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS workspace_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    active_id TEXT NOT NULL,
+    global_revision INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS assets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -57,10 +73,17 @@ db.exec(`
 `);
 
 const getProject = db.prepare('SELECT revision, json FROM project WHERE singleton = 1');
+const getWorkspaceState = db.prepare('SELECT active_id, global_revision FROM workspace_state WHERE singleton = 1');
+const getWorkspaceProject = db.prepare('SELECT id, name, revision, json, updated_at FROM project_workspace WHERE id = ?');
 const getActivity = db.prepare('SELECT revision, label, actor, time FROM activity ORDER BY revision DESC LIMIT 100');
 const getAsset = db.prepare('SELECT id, name, size, type FROM assets WHERE id = ?');
 const getAssets = db.prepare('SELECT id, name, size, type FROM assets ORDER BY rowid');
 const insertAsset = db.prepare('INSERT OR IGNORE INTO assets (id, name, size, type) VALUES (?, ?, ?, ?)');
+const sampleCatalogue = createSampleCatalogue({
+  root: process.env.SAMPLE_CATALOGUE_ROOT ?? resolve(root, 'samples'),
+  assetDir,
+  registerAsset: asset => { insertAsset.run(asset.id, asset.name, asset.size, asset.type); return getAsset.get(asset.id); },
+});
 const updateProject = db.prepare('UPDATE project SET revision = ?, json = ? WHERE singleton = 1');
 const addActivity = db.prepare('INSERT INTO activity VALUES (?, ?, ?, ?)');
 const addRevision = db.prepare('INSERT INTO project_history VALUES (?, ?, ?, ?, ?)');
@@ -90,8 +113,32 @@ function transaction(work, mode = 'IMMEDIATE') {
 }
 
 function snapshot() {
-  const { revision, json } = getProject.get();
-  return { revision, project: JSON.parse(json), activity: getActivity.all() };
+  const state = getWorkspaceState.get();
+  const head = getWorkspaceProject.get(state.active_id);
+  // `revision` remains the legacy global write fence consumed by app.js. Each
+  // project's head is still independent; `headRevision` exposes its last save.
+  return { revision: state.global_revision, globalRevision: state.global_revision, headRevision: head.revision, projectId: head.id,
+    project: JSON.parse(head.json), activity: getActivity.all() };
+}
+
+function workspaceList() {
+  const state = getWorkspaceState.get();
+  return db.prepare('SELECT id, name, revision, updated_at AS updatedAt FROM project_workspace ORDER BY updated_at DESC, name COLLATE NOCASE')
+    .all().map(project => ({ ...project, active: project.id === state.active_id }));
+}
+
+function commitWorkspaceProject(id, project, label, actor = 'studio') {
+  validateProject(project);
+  const state = getWorkspaceState.get();
+  const revision = state.global_revision + 1;
+  const serialized = JSON.stringify(project);
+  const time = new Date().toISOString();
+  db.prepare('UPDATE project_workspace SET name = ?, revision = ?, json = ?, updated_at = ? WHERE id = ?')
+    .run(project.name, revision, serialized, time, id);
+  db.prepare('UPDATE workspace_state SET global_revision = ? WHERE singleton = 1').run(revision);
+  updateProject.run(revision, serialized);
+  addActivity.run(revision, label, actor, time);
+  addRevision.run(revision, serialized, label, actor, time);
 }
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -118,11 +165,18 @@ function collection(items, field, validate) {
   }
 }
 
+const timelineLimit = 86400;
+function timedRange(start, duration) { return number(start,0,timelineLimit) && number(duration,1e-6,timelineLimit-start); }
+
 function validateProject(project) {
   check(record(project), 'project');
   for (const field of ['name', 'key']) check(name(project[field]), field);
   for (const field of ['bpm', 'fps']) check(positive(project[field]), field);
-  for (const field of ['master', 'duration']) check(number(project[field]), field);
+  check(number(project.master,0,4) && number(project.duration,0,timelineLimit), 'master or duration');
+  check(Array.isArray(project.tracks) && project.tracks.length<=512,'track count');
+  check(Array.isArray(project.markers) && project.markers.length<=5000,'marker count');
+  check(project.buses===undefined || (Array.isArray(project.buses) && project.buses.length<=64),'bus count');
+  let clips=0, notes=0, automation=0;
 
   const referenced = new Set();
   function reference(id, path) {
@@ -144,6 +198,7 @@ function validateProject(project) {
       check(record(track.automation), `${path}.automation`);
       for (const [key,min,max] of [['gain',0,4],['pan',-1,1]]) if (track.automation[key] !== undefined) {
         const points=track.automation[key];
+        check(Array.isArray(points) && (automation+=points.length)<=30000,'automation count');
         check(Array.isArray(points) && points.length<=10000 && points.every((pt,i)=>record(pt) && number(pt.time,0,86400) && number(pt.value,min,max) && (!i||pt.time>points[i-1].time)),`${path}.automation.${key}`);
       }
     }
@@ -156,11 +211,11 @@ function validateProject(project) {
     check(track.kind === undefined || track.kind === 'audio' || track.kind === 'midi', `${path}.kind`);
     if (track.fx !== undefined) validateEffects(track.fx, `${path}.fx`);
 
+    check(Array.isArray(track.clips) && (clips+=track.clips.length)<=20000,'clip count');
     collection(track.clips, `${path}.clips`, (clip, clipPath) => {
       check(name(clip.name), `${clipPath}.name`);
       reference(clip.asset, `${clipPath}.asset`);
-      for (const field of ['start', 'offset', 'gain']) check(number(clip[field]), `${clipPath}.${field}`);
-      check(positive(clip.duration), `${clipPath}.duration`);
+      check(timedRange(clip.start,clip.duration) && timedRange(clip.offset,clip.duration) && number(clip.gain,0,4),`${clipPath}.timing or gain`);
       for (const field of ['fadeIn', 'fadeOut']) check(number(clip[field], 0, clip.duration), `${clipPath}.${field}`);
     });
 
@@ -171,25 +226,26 @@ function validateProject(project) {
         const roots=new Set();
         for(const zone of track.sampleMap){check(record(zone)&&Number.isInteger(zone.pitch)&&number(zone.pitch,0,127)&&!roots.has(zone.pitch),`${path}.sampleMap pitch`);roots.add(zone.pitch);reference(zone.asset,`${path}.sampleMap asset`);check(getAsset.get(zone.asset)?.type.startsWith('audio/'),`${path}.sampleMap audio`);}
       }
+      check(Array.isArray(track.notes) && (notes+=track.notes.length)<=60000,'note count');
       collection(track.notes, `${path}.notes`, (note, notePath) => {
         check(Number.isInteger(note.pitch) && number(note.pitch, 0, 127), `${notePath}.pitch`);
-        check(number(note.start) && positive(note.duration), `${notePath}.timing`);
+        check(timedRange(note.start,note.duration), `${notePath}.timing`);
         check(number(note.velocity, 0, 1), `${notePath}.velocity`);
       });
     }
   });
 
   collection(project.markers, 'markers', (marker, path) => {
-    check(name(marker.name) && number(marker.time), path);
+    check(name(marker.name) && number(marker.time,0,timelineLimit), path);
   });
   if (project.loop !== null) {
-    check(record(project.loop) && number(project.loop.start) && number(project.loop.end)
+    check(record(project.loop) && number(project.loop.start,0,timelineLimit) && number(project.loop.end,0,timelineLimit)
       && project.loop.start < project.loop.end, 'loop');
   }
   if (project.video !== null) {
-    check(record(project.video) && number(project.video.start), 'video');
+    check(record(project.video) && number(project.video.start,0,timelineLimit), 'video');
     reference(project.video.asset, 'video.asset');
-    if (project.video.duration !== undefined) check(positive(project.video.duration), 'video.duration');
+    if (project.video.duration !== undefined) check(timedRange(project.video.start,project.video.duration), 'video.duration');
   }
   for (const id of referenced) check(getAsset.get(id), `asset reference ${id}`);
 }
@@ -203,9 +259,9 @@ function validateEffects(effects, path) {
   }
   const effect = value => settings(value) && name(value.type);
 
-  if (Array.isArray(effects)) check(effects.every(effect), path);
+  if (Array.isArray(effects)) check(effects.length<=24 && effects.every(effect), path);
   else if (record(effects) && effects.type === undefined) {
-    check(Object.values(effects).every(value =>
+    check(Object.keys(effects).length<=24 && Object.values(effects).every(value =>
       value === null || bool(value) || Number.isFinite(value) || settings(value)), path);
   } else check(effect(effects), path);
 }
@@ -233,6 +289,14 @@ transaction(() => {
       SELECT p.revision, p.json, COALESCE(a.label, ?), COALESCE(a.actor, 'studio'), a.time
       FROM project p LEFT JOIN activity a ON a.revision = p.revision
     `).run(current.revision === 0 ? 'Initial project' : 'Existing project');
+    const existing = db.prepare('SELECT id FROM project_workspace LIMIT 1').get();
+    if (!existing) {
+      const id = randomBytes(16).toString('hex');
+      const project = JSON.parse(current.json);
+      db.prepare('INSERT INTO project_workspace VALUES (?, ?, ?, ?, ?)')
+        .run(id, project.name, current.revision, current.json, new Date().toISOString());
+      db.prepare('INSERT INTO workspace_state VALUES (1, ?, ?)').run(id, current.revision);
+    }
     return;
   }
   const project = seedProject();
@@ -240,6 +304,9 @@ transaction(() => {
   const serialized = JSON.stringify(project);
   db.prepare('INSERT INTO project VALUES (1, 0, ?)').run(serialized);
   addRevision.run(0, serialized, 'Initial project', 'studio', new Date().toISOString());
+  const id = randomBytes(16).toString('hex');
+  db.prepare('INSERT INTO project_workspace VALUES (?, ?, 0, ?, ?)').run(id, project.name, serialized, new Date().toISOString());
+  db.prepare('INSERT INTO workspace_state VALUES (1, ?, 0)').run(id);
 });
 
 const mediaTypes = {
@@ -357,10 +424,14 @@ function deliveryOptions(req) {
   const query = new URL(req.url, 'http://localhost').searchParams;
   const format = query.get('format');
   const mode = query.get('mode') ?? 'music';
+  const master = query.get('master') === '1';
   const offset = query.get('offset') ?? '0';
-  check(format === 'mp3' || format === 'mp4' || format === 'wav', 'delivery format');
+  check(format === 'mp3' || format === 'mp4' || format === 'wav' || format === 'loudness', 'delivery format');
+  check(query.get('master') === null || ['0','1'].includes(query.get('master')), 'mastering option');
+  check(!master || format === 'wav' || format === 'mp3', 'mastering format');
   check(['music', 'source', 'combined'].includes(mode), 'delivery mode');
-  if(format==='wav')check(mode==='source' && Number(offset)===0,'source WAV extraction');
+  if(format==='loudness')check(mode==='music' && Number(offset)===0,'loudness analysis');
+  if(format==='wav' && !master)check(mode==='source' && Number(offset)===0,'source WAV extraction');
   check(/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(offset) && number(Number(offset), 0, 86_400),
     'delivery offset (expected 0–86400 seconds)');
 
@@ -369,7 +440,7 @@ function deliveryOptions(req) {
   if (needsAsset || id) check(id && assetId.test(id), 'delivery asset (expected a SHA-256 ID)');
   const registered = id ? getAsset.get(id) : null;
   if (id && !registered) throw new HttpError(404, 'Delivery asset not found');
-  return { format, mode, offset: Number(offset), asset: needsAsset ? resolve(assetDir, id) : null, assetSize: registered?.size };
+  return { format, mode, master, offset: Number(offset), asset: needsAsset ? resolve(assetDir, id) : null, assetSize: registered?.size };
 }
 
 async function receiveScore(req, file, required) {
@@ -393,7 +464,7 @@ async function receiveScore(req, file, required) {
   if (!size) throw new HttpError(400, 'A rendered WAV is required for music or combined delivery');
 }
 
-function deliveryArgs({ format, mode, offset, asset, transcode }, score, output) {
+function deliveryArgs({ format, mode, offset, asset, transcode, master }, score, output) {
   const movie = format === 'mp4';
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-xerror', '-max_alloc', '134217728',
     '-filter_complex_threads', '2'];
@@ -403,8 +474,8 @@ function deliveryArgs({ format, mode, offset, asset, transcode }, score, output)
 
   const filters = [];
   if (mode !== 'music') {
-    const delay = !movie && offset ? `,adelay=${Math.round(offset * 1000)}:all=1` : '';
-    filters.push(`[0:a:0]aresample=async=1:first_pts=0${delay}[source]`);
+    const delay = !movie && offset ? `,adelay=${Math.round(offset * 48000)}S:all=1` : '';
+    filters.push(`[0:a:0]aresample=48000:async=1:first_pts=0${delay}[source]`);
   }
   if (mode !== 'source') {
     const index = asset ? 1 : 0;
@@ -423,6 +494,10 @@ function deliveryArgs({ format, mode, offset, asset, transcode }, score, output)
   } else {
     args.push('-vn', '-ac', '2');
   }
+  if (master) {
+    filters.push(`${audio}loudnorm=I=-16:TP=-1:LRA=11:linear=true[mastered]`);
+    audio = '[mastered]';
+  }
   args.push('-filter_complex', filters.join(';'), '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
     ...(format==='wav'?['-c:a','pcm_s24le','-ar','48000']:['-c:a',movie?'aac':'libmp3lame','-b:a','192k']), '-fs', String(assetLimit), '-f', format, output);
   return args;
@@ -431,7 +506,9 @@ function deliveryArgs({ format, mode, offset, asset, transcode }, score, output)
 function renderDelivery(options, score, output, directory, signal) {
   signal.throwIfAborted();
   return new Promise((done, fail) => {
-    const child = spawn('ffmpeg', deliveryArgs(options, score, output), {
+    const analysis = options.format==='loudness';
+    const args=analysis?['-hide_banner','-nostdin','-max_alloc','134217728','-filter_threads','2','-protocol_whitelist','file','-f','wav','-i',score,'-af','ebur128=peak=true','-f','null','-']:deliveryArgs(options,score,output);
+    const child = spawn('ffmpeg', args, {
       cwd: directory, stdio: ['ignore', 'ignore', 'pipe'],
     });
     let stderr = '';
@@ -450,7 +527,7 @@ function renderDelivery(options, score, output, directory, signal) {
       clearTimeout(timeout);
       signal.removeEventListener('abort', cancel);
       if (failure || signal.aborted) return fail(failure ?? signal.reason);
-      if (code === 0) return done();
+      if (code === 0) return done(analysis ? parseEbuR128(stderr) : undefined);
       if (/(?:0:V:0|video).*matches no streams/i.test(stderr)) {
         return fail(new HttpError(422, 'The selected asset has no picture stream'));
       }
@@ -483,6 +560,10 @@ async function deliver(req, res) {
     const output = resolve(directory, `delivery.${options.format}`);
     if (options.asset) await (await openAssetFile(options.asset, options.assetSize)).close();
     await receiveScore(req, score, options.mode !== 'source');
+    if(options.format==='loudness'){
+      const metrics=await renderDelivery(options,score,output,directory,controller.signal);
+      return json(res,200,metrics);
+    }
     try { await renderDelivery(options, score, output, directory, controller.signal); }
     catch (error) {
       if(options.format!=='mp4'||!error.transcode)throw error;
@@ -645,23 +726,85 @@ async function route(req, res) {
     const update = await readProjectUpdate(req);
     check(record(update) && Number.isSafeInteger(update.revision) && update.revision >= 0, 'revision');
     const state = transaction(() => {
-      if (getProject.get().revision !== update.revision) return null;
+      const workspace = getWorkspaceState.get();
+      const projectId = update.projectId ?? workspace.active_id;
+      const head = getWorkspaceProject.get(projectId);
+      const expectedGlobal = update.globalRevision ?? update.revision;
+      if (!head || projectId !== workspace.active_id || workspace.global_revision !== expectedGlobal) return null;
       check(name(update.label), 'label');
       check(update.actor === undefined || name(update.actor), 'actor');
-      validateProject(update.project);
-      const revision = update.revision + 1;
-      const serialized = JSON.stringify(update.project);
-      const actor = update.actor ?? 'studio';
-      const time = new Date().toISOString();
-      updateProject.run(revision, serialized);
-      addActivity.run(revision, update.label, actor, time);
-      addRevision.run(revision, serialized, update.label, actor, time);
+      commitWorkspaceProject(projectId, update.project, update.label, update.actor);
       return snapshot();
     });
     if (!state) return json(res, 409, { ...transaction(snapshot, 'DEFERRED'), error: 'Revision conflict' });
     const event = formatProjectEvent(state);
     for (const subscriber of subscribers) sendEvent(subscriber, event);
     return json(res, 200, state);
+  }
+  if (path === '/api/projects') {
+    if (method === 'GET') return json(res, 200, workspaceList());
+    if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && Number.isSafeInteger(input.globalRevision) && input.globalRevision >= 0, 'global revision');
+    check(name(input.label ?? 'New project'), 'label');
+    validateProject(input.project);
+    const saved = transaction(() => {
+      const workspace = getWorkspaceState.get();
+      if (workspace.global_revision !== input.globalRevision) return null;
+      if (input.currentProject !== undefined) {
+        if (input.currentProjectId !== workspace.active_id || input.revision !== workspace.global_revision) return null;
+        commitWorkspaceProject(workspace.active_id, input.currentProject, 'Autosave before creating project');
+      }
+      const latest = getWorkspaceState.get();
+      const id = randomBytes(16).toString('hex');
+      const revision = latest.global_revision + 1;
+      const time = new Date().toISOString();
+      const serialized = JSON.stringify(input.project);
+      db.prepare('INSERT INTO project_workspace VALUES (?, ?, ?, ?, ?)').run(id, input.project.name, revision, serialized, time);
+      db.prepare('UPDATE workspace_state SET active_id = ?, global_revision = ? WHERE singleton = 1').run(id, revision);
+      updateProject.run(revision, serialized);
+      addActivity.run(revision, input.label ?? 'New project', 'studio', time);
+      addRevision.run(revision, serialized, input.label ?? 'New project', 'studio', time);
+      return snapshot();
+    });
+    if (!saved) return json(res, 409, { ...transaction(snapshot, 'DEFERRED'), error: 'Revision conflict' });
+    const event = formatProjectEvent(saved);
+    for (const subscriber of subscribers) sendEvent(subscriber, event);
+    return json(res, 201, saved);
+  }
+  if (path.startsWith('/api/projects/') && path.endsWith('/activate')) {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const id = path.slice('/api/projects/'.length, -'/activate'.length);
+    check(/^[a-f0-9]{32}$/.test(id), 'project id');
+    const input = await readProjectUpdate(req);
+    check(record(input) && Number.isSafeInteger(input.globalRevision) && input.globalRevision >= 0, 'global revision');
+    const switched = transaction(() => {
+      const workspace = getWorkspaceState.get();
+      if (workspace.global_revision !== input.globalRevision || !getWorkspaceProject.get(id)) return null;
+      if (input.currentProject !== undefined) {
+        if (input.currentProjectId !== workspace.active_id || !Number.isSafeInteger(input.revision)
+          || input.revision !== workspace.global_revision) return null;
+        commitWorkspaceProject(workspace.active_id, input.currentProject, input.label ?? 'Autosave before project switch');
+      }
+      const latest = getWorkspaceState.get();
+      if (latest.active_id !== id) {
+        const nextRevision = latest.global_revision + 1;
+        db.prepare('UPDATE workspace_state SET active_id = ?, global_revision = ? WHERE singleton = 1').run(id, nextRevision);
+        const target = getWorkspaceProject.get(id);
+        const time = new Date().toISOString();
+        const label = `Switch to ${target.name}`.slice(0, 256);
+        updateProject.run(nextRevision, target.json);
+        addActivity.run(nextRevision, label, 'studio', time);
+        addRevision.run(nextRevision, target.json, label, 'studio', time);
+      }
+      return snapshot();
+    });
+    if (!switched) return json(res, 409, { ...transaction(snapshot, 'DEFERRED'), error: 'Revision conflict' });
+    const event = formatProjectEvent(switched);
+    for (const subscriber of subscribers) sendEvent(subscriber, event);
+    return json(res, 200, switched);
   }
   if (path === '/api/shelf') {
     if (method === 'GET') return json(res, 200, db.prepare('SELECT name, revision FROM project_shelf ORDER BY name COLLATE NOCASE').all());
@@ -715,11 +858,53 @@ async function route(req, res) {
     requireToken(req, res);
     return json(res, 201, await importAsset(req));
   }
+  if (path === '/api/sample-catalogue') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const page = Number(query.get('page') ?? 1), limit = Number(query.get('limit') ?? 30);
+    check(Number.isSafeInteger(page) && page >= 1, 'page');
+    check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'limit');
+    return json(res, 200, await sampleCatalogue.list({ q: query.get('q') ?? '', page, limit }));
+  }
+  if (path.startsWith('/api/sample-catalogue/')) {
+    const match = /^\/api\/sample-catalogue\/([a-f0-9]{64})\/(preview|import)$/.exec(path);
+    if (!match) throw new HttpError(404, 'Sample not found');
+    const [, id, action] = match;
+    if (action === 'preview') {
+      if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
+      const result = await sampleCatalogue.preview(id);
+      if (!result) throw new HttpError(404, 'Sample not found');
+      res.writeHead(200, { 'Content-Type': result.item.type, 'Content-Length': result.item.size, 'Accept-Ranges': 'none', 'Content-Security-Policy': 'sandbox' });
+      if (method === 'HEAD') { await result.handle.close(); return res.end(); }
+      try { return await pipeline(result.handle.createReadStream({ autoClose: false }), res); }
+      finally { await result.handle.close(); }
+    }
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const imported = await sampleCatalogue.import(id);
+    if (!imported) throw new HttpError(404, 'Sample not found');
+    return json(res, 201, imported);
+  }
   if (path === '/api/assets/restore') {
     if (method !== 'POST') return methodNotAllowed(res, 'POST');
     requireToken(req, res);
     check(req.headers['x-restore-asset'] !== undefined, 'X-Restore-Asset');
     return json(res, 200, await importAsset(req));
+  }
+  if (path.startsWith('/api/assets/') && path.endsWith('/picture-proxy')) {
+    if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
+    const id = path.slice('/api/assets/'.length, -'/picture-proxy'.length);
+    const asset = assetId.test(id) && getAsset.get(id);
+    if (!asset || !asset.type.startsWith('video/')) throw new HttpError(404, 'Picture asset not found');
+    const project = transaction(() => JSON.parse(getProject.get().json), 'DEFERRED');
+    if (project.video?.asset !== id) throw new HttpError(404, 'Picture proxy is only available for the active project picture');
+    const source = resolve(assetDir, id);
+    await (await openAssetFile(source, asset.size)).close();
+    let proxy;
+    try { proxy = await getPictureProxy(source, id); }
+    catch (error) { throw new HttpError(error.status ?? 422, error.message); }
+    res.setHeader('X-Picture-Proxy', proxy.cached ? 'cached' : 'generated');
+    return serveFile(req, res, proxy.file, proxy.size, 'video/mp4');
   }
   if (path.startsWith('/api/assets/')) {
     const id = path.slice('/api/assets/'.length);

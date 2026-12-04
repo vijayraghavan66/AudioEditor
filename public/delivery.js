@@ -9,17 +9,20 @@ export function mountDelivery({button,el,api,project,engine,token,save,download,
     ['wav','Stereo WAV · 48 kHz / 24-bit'],['mp3','MP3 listening preview'],['stems','Aligned audio stems'],['mp4','Scored movie · MP4'],['bundle','Portable project bundle']
   ].map(([value,text])=>el('option',{value,text})));
   const region=el('input',{type:'checkbox'});
+  const master=el('input',{type:'checkbox'});
+  const masterLabel=el('label',{},master,' Master to −16 LUFS / −1 dBTP (optional; WAV / MP3 only)');
   const mode=el('select',{'aria-label':'Movie audio'},...[
     ['music','Music only'],['source','Original movie audio'],['combined','Original audio + score']
   ].map(([value,text])=>el('option',{value,text})));
   const regionLabel=el('label',{},region,' Render loop region');
   const modeLabel=el('label',{},'Picture soundtrack',mode);
   const run=el('button',{text:'Render / Download',class:'primary'});
+  const analyze=el('button',{text:'Analyze loudness'});
   const close=el('button',{text:'Close',onclick:()=>dialog.close()});
   const cancel=el('button',{text:'Cancel job',hidden:true,onclick:()=>controller?.abort()});
   const history=el('div',{class:'revision-list'});
   const tabs=el('div',{class:'dialog-actions'});
-  const exportBody=el('section',{},el('label',{},'Format',format),regionLabel,modeLabel,el('div',{class:'dialog-actions'},run,cancel));
+  const exportBody=el('section',{},el('label',{},'Format',format),regionLabel,modeLabel,masterLabel,el('div',{class:'dialog-actions'},run,analyze,cancel));
   const recoveryBody=el('section',{hidden:true},el('p',{text:'Restoring a snapshot creates a new revision. Source media and earlier revisions are preserved.'}),history);
   const refresh=async()=>{
     history.textContent='Loading versions…';
@@ -38,17 +41,30 @@ export function mountDelivery({button,el,api,project,engine,token,save,download,
   tabs.append(el('button',{text:'Export',onclick:()=>tab('export')}),el('button',{text:'Version history',onclick:()=>tab('recovery')}),el('button',{text:'Repair media',onclick:()=>tab('media')}),close);
   dialog.append(el('h2',{text:'Delivery & Recovery'}),tabs,exportBody,recoveryBody,repair.body,note);
   document.body.append(dialog);
-  function options(){const q=project();regionLabel.hidden=!q.loop||['bundle','mp4'].includes(format.value);modeLabel.hidden=format.value!=='mp4';run.disabled=!!controller||(format.value==='mp4'&&!q.video);}
+  function options(){const q=project();regionLabel.hidden=!q.loop||['bundle','mp4'].includes(format.value);modeLabel.hidden=format.value!=='mp4';masterLabel.hidden=!['wav','mp3'].includes(format.value);if(masterLabel.hidden)master.checked=false;analyze.disabled=!!controller;run.disabled=!!controller||(format.value==='mp4'&&!q.video);}
   format.onchange=options;
   button.onclick=()=>{tab('export');options();note.textContent='';dialog.showModal();};
+  analyze.onclick=async()=>{
+    if(controller)return;
+    const q=structuredClone(project()), range=region.checked&&!regionLabel.hidden?'loop':'full';
+    controller=new AbortController();const {signal}=controller;
+    options();cancel.hidden=false;note.textContent='Measuring the unmastered timeline…';
+    try {
+      const {blob}=await renderProject({project:q,engine,format:'wav',range,token:token(),signal});
+      const metrics=await api('delivery?format=loudness',{method:'POST',headers:{Authorization:`Bearer ${token()}`,'Content-Type':'audio/wav'},body:blob,signal});
+      const display=(value,unit)=>Number.isFinite(value)?`${value.toFixed(1)} ${unit}`:'not measurable';
+      note.textContent=`Integrated: ${display(metrics.integratedLufs,'LUFS')} · Range: ${display(metrics.loudnessRangeLu,'LU')} · True peak: ${display(metrics.truePeakDbfs,'dBTP')}`;
+    }catch(error){note.textContent=signal.aborted?'Analysis cancelled.':error.message;}
+    finally{controller=null;cancel.hidden=true;options();}
+  };
   run.onclick=async()=>{
     if(controller)return;
-    const q=structuredClone(project()), type=format.value, soundtrack=mode.value;
+    const q=structuredClone(project()), type=format.value, soundtrack=mode.value, mastering=master.checked;
     const range=!regionLabel.hidden&&region.checked?'loop':'full';
     controller=new AbortController();const {signal}=controller;
     options();cancel.hidden=false;button.disabled=true;note.textContent='Rendering timeline…';status('Rendering…');
     try {
-      const {blob,filename}=await renderProject({project:q,engine,format:type,range,soundtrack,token:token(),signal,onProgress:text=>{note.textContent=text;}});
+      const {blob,filename}=await renderProject({project:q,engine,format:type,range,soundtrack,master:mastering,token:token(),signal,onProgress:text=>{note.textContent=text;}});
       download(blob,filename);
       note.textContent='Download ready.';
     }catch(e){note.textContent=signal.aborted?'Job cancelled.':e.message;if(!signal.aborted)inform(e);}

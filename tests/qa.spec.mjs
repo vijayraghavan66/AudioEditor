@@ -104,6 +104,8 @@ test.describe('live loopback API', () => {
     const badProjects = [
       ['missing project', undefined],
       ['non-array tracks', { ...project, tracks: null }],
+      ['track count boundary', { ...project, tracks: Array.from({length: 513}, (_, i) => track({ id: `track-${i}` })) }],
+      ['timeline duration boundary', { ...project, duration: 86401 }],
       ['pan outside the contract', { ...project, tracks: [track({ pan: 1.1 })] }],
       ['invalid asset id', { ...project, video: { asset: 'invalid-id', start: 0 } }],
       ['unregistered video asset', { ...project, video: { asset: createHash('sha256').update(randomUUID()).digest('hex'), start: 0 } }],
@@ -322,7 +324,7 @@ async function serveStudio(page, api) {
   const staticTypes = new Map([
     ['/', 'text/html'], ['/studio.css', 'text/css'], ['/layout.css', 'text/css'],
     ['/app.js', 'text/javascript'], ['/engine.js', 'text/javascript'],
-    ['/release.css', 'text/css'], ...['delivery','editor-tools','library-tools','piano-tools','picture-tools','portable','render-project','routing','studio-help','starter','media-repair','project-shelf'].map(name=>[`/${name}.js`,'text/javascript']),
+    ['/release.css', 'text/css'], ...['delivery','editor-tools','library-tools','piano-tools','picture-tools','portable','render-project','routing','studio-help','starter','media-repair','project-shelf','audio-cache','sample-catalogue','loudness'].map(name=>[`/${name}.js`,'text/javascript']),
     ['/formats.js', 'text/javascript'], ['/peaks.js', 'text/javascript'], ['/video.js', 'text/javascript'],
   ]);
   await page.route(`${mockOrigin}/**`, async route => {

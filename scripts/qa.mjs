@@ -6,7 +6,7 @@ import {createServer} from 'node:net';
 import {spawn} from 'node:child_process';
 const source=fileURLToPath(new URL('../',import.meta.url));
 const root=await mkdtemp(join(tmpdir(),'cinescore-qa-'));
-for(const name of ['server.mjs','public'])await cp(join(source,name),join(root,name),{recursive:true});
+for(const name of ['server.mjs','sample-catalogue.mjs','picture-proxy.mjs','public'])await cp(join(source,name),join(root,name),{recursive:true});
 const listener=createServer();await new Promise((resolve,reject)=>listener.listen(0,'127.0.0.1',resolve).once('error',reject));
 const port=listener.address().port;await new Promise(r=>listener.close(r));const env={...process.env,PORT:String(port),CINESCORE_QA_RUNTIME:root};
 const server=spawn(process.execPath,['server.mjs'],{cwd:root,stdio:'inherit',env});

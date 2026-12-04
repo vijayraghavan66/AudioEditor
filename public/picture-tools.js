@@ -3,6 +3,15 @@ const THUMBNAIL_HEIGHT = 60;
 const MAX_THUMBNAILS = 48;
 const GENERATION_TIMEOUT = 15_000;
 
+/** Picture proxies are opt-in per browser URL; playback and delivery keep using originals. */
+export function pictureSourceUrl(assetId, location = globalThis.location) {
+  const id = encodeURIComponent(assetId);
+  const params = location?.searchParams ?? new URLSearchParams(location?.search ?? '');
+  return params.get('pictureProxy') === '1'
+    ? `/api/assets/${id}/picture-proxy`
+    : `/api/assets/${id}`;
+}
+
 function waitForMedia(video, event, signal, ready) {
   return new Promise((resolve, reject) => {
     function finish(error) {
@@ -107,7 +116,7 @@ export function createPictureStrip(asset, { el, onSeek, start, px, duration }) {
     const timer = setTimeout(() => controller.abort(), GENERATION_TIMEOUT);
 
     try {
-      video.src = `/api/assets/${encodeURIComponent(asset.id)}`;
+      video.src = pictureSourceUrl(asset.id);
       await waitForMedia(video, 'loadeddata', signal, () =>
         video.readyState >= video.HAVE_CURRENT_DATA);
       signal.throwIfAborted();
