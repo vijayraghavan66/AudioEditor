@@ -2,11 +2,28 @@ import {decodeAudioAsset, invalidateAudioAsset} from './audio-cache.js';
 
 const LOOKAHEAD = 0.15;
 const TICK_MS = 25;
+const MIX_RAMP_SECONDS = 0.006;
 const OSCILLATORS = ['sine', 'triangle', 'square', 'sawtooth'];
 
 const number = (value, fallback = 0) => Number.isFinite(value) ? value : fallback;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const level = (value, fallback = 1) => Math.max(0, number(value, fallback));
+
+function setParam(param, value, context, smooth = false) {
+  if (!smooth || !context || !Number.isFinite(context.currentTime)
+    || typeof param.cancelScheduledValues !== 'function'
+    || typeof param.setValueAtTime !== 'function'
+    || typeof param.linearRampToValueAtTime !== 'function') {
+    param.value = value;
+    return;
+  }
+  const now = context.currentTime;
+  const current = number(param.value, value);
+  if (Math.abs(current - value) < 1e-5) return;
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(current, now);
+  param.linearRampToValueAtTime(value, now + MIX_RAMP_SECONDS);
+}
 
 function extent(project) {
   let end = Math.max(0, number(project.duration), number(project.video?.start));
@@ -29,17 +46,23 @@ function loopRange(project, sampleRate) {
   return end - start >= 1 / sampleRate ? { start, end } : null;
 }
 
-function mixTracks(project, graph) {
+function mixTracks(project, graph, context, smooth = false) {
   const soloed = project.tracks.some(track => track.solo);
-  graph.master.gain.value = level(project.master);
+  setParam(graph.master.gain, level(project.master), context, smooth);
   project.tracks.forEach((track, index) => {
     const nodes = graph.tracks[index];
     if (!nodes) return;
     const { gain, pan, gate, automation } = nodes;
-    gate.gain.value = track.mute || (soloed && !track.solo) ? 0 : 1;
-    if (!automation.gain.length) gain.gain.value = level(track.gain);
-    if (!automation.pan.length) pan.pan.value = clamp(number(track.pan), -1, 1);
+    setParam(gate.gain, track.mute || (soloed && !track.solo) ? 0 : 1, context, smooth);
+    if (!automation.gain.length) setParam(gain.gain, level(track.gain), context, smooth);
+    if (!automation.pan.length) setParam(pan.pan, clamp(number(track.pan), -1, 1), context, smooth);
   });
+  for (const [id, nodes] of graph.buses ?? []) {
+    const bus = project.buses?.find(item => item.id === id);
+    setParam(nodes.gain.gain, level(bus?.gain), context, smooth);
+    setParam(nodes.gate.gain, bus?.mute ? 0 : 1, context, smooth);
+    setParam(nodes.pan.pan, clamp(number(bus?.pan), -1, 1), context, smooth);
+  }
 }
 
 function biquad(context, type, frequency, q = 0.707, gain = 0) {
@@ -276,13 +299,15 @@ function makeGraph(context, project, destination, { selected, ducking, meters = 
       input.channelCount = 2;
       input.channelCountMode = 'explicit';
       const gain = context.createGain();
-      gain.gain.value = settings?.mute ? 0 : level(settings?.gain);
+      gain.gain.value = level(settings?.gain);
+      const gate = context.createGain();
+      gate.gain.value = settings?.mute ? 0 : 1;
       const pan = context.createStereoPanner();
       pan.pan.value = clamp(number(settings?.pan), -1, 1);
-      applyEffects(context, input, settings?.fx).connect(gain).connect(pan).connect(master);
-      buses.set(id, input);
+      applyEffects(context, input, settings?.fx).connect(gain).connect(gate).connect(pan).connect(master);
+      buses.set(id, { input, gain, gate, pan });
     }
-    return buses.get(id);
+    return buses.get(id).input;
   }
 
   const tracks = project.tracks.map((track, index) => {
@@ -318,22 +343,27 @@ function makeGraph(context, project, destination, { selected, ducking, meters = 
     if (meters) nodes.meters = meterChannels(context, output);
     output.connect(destinationFor(track.bus));
   });
-  const graph = { master, tracks };
-  mixTracks(project, graph);
+  const graph = { master, tracks, buses };
+  mixTracks(project, graph, context);
   return graph;
 }
 
 // Evaluate fades at the actual playback offset, including seeks and cropped exports.
-function envelope(param, when, from, to, duration, gain, fadeIn, fadeOut) {
+function envelope(param, when, from, to, duration, gain, fadeIn, fadeOut, edgeFadeIn = 0, edgeFadeOut = 0) {
   const value = time => gain * Math.min(
     fadeIn ? clamp(time / fadeIn, 0, 1) : 1,
     fadeOut ? clamp((duration - time) / fadeOut, 0, 1) : 1,
+    edgeFadeIn ? clamp((time - from) / edgeFadeIn, 0, 1) : 1,
+    edgeFadeOut ? clamp((to - time) / edgeFadeOut, 0, 1) : 1,
   );
   param.setValueAtTime(value(from), when);
   const points = [fadeIn, duration - fadeOut, to];
-  if (fadeIn && fadeOut) points.push(duration * fadeIn / (fadeIn + fadeOut));
-  points.sort((a, b) => a - b);
-  for (const time of points) {
+  if (edgeFadeIn) points.push(from + edgeFadeIn);
+  if (edgeFadeOut) points.push(to - edgeFadeOut);
+  if (fadeIn && fadeOut && fadeIn + fadeOut > duration) {
+    points.push(duration * fadeIn / (fadeIn + fadeOut));
+  }
+  for (const time of [...new Set(points)].sort((a, b) => a - b)) {
     if (time > from && time <= to) param.linearRampToValueAtTime(value(time), when + (time - from));
   }
 }
@@ -367,6 +397,13 @@ function scheduleRange(context, project, graph, buffers, from, to, when, active)
       const first = Math.max(from, start);
       const last = Math.min(to, start + duration, oscillator ? Infinity : start + (buffer.duration - offset) / rate);
       if (last <= first) continue;
+      const edgeRamp = Math.min(0.005, (last - first) / 2);
+      const clippedAtStart = first > start + 1e-9;
+      const clippedBeforeClipEnd = last < start + duration - 1e-9;
+      const loopBoundary = project.loop && Math.abs(to - project.loop.end) < 1e-9;
+      const clippedAtEnd = clippedBeforeClipEnd && (last < to - 1e-9 || loopBoundary);
+      const segmentEdgeFadeIn = clippedAtStart ? edgeRamp : 0;
+      const segmentEdgeFadeOut = clippedAtEnd ? edgeRamp : 0;
 
       const at = when + (first - from);
       const amp = context.createGain();
@@ -377,7 +414,7 @@ function scheduleRange(context, project, graph, buffers, from, to, when, active)
         source.frequency.value = 440 * 2 ** ((clamp(number(item.pitch, 69), 0, 127) - 69) / 12);
         const ramp = Math.min(0.005, duration / 2);
         envelope(amp.gain, at, first - start, last - start, duration,
-          clamp(number(item.velocity, 1), 0, 1), ramp, ramp);
+          clamp(number(item.velocity, 1), 0, 1), ramp, ramp, segmentEdgeFadeIn, segmentEdgeFadeOut);
       } else {
         source = context.createBufferSource();
         source.buffer = buffer;
@@ -385,8 +422,9 @@ function scheduleRange(context, project, graph, buffers, from, to, when, active)
         const ramp = Math.min(.005, duration / 2);
         envelope(amp.gain, at, first - start, last - start, duration,
           sampled ? clamp(number(item.velocity), 0, 1) : level(item.gain),
-          sampled ? ramp : clamp(number(item.fadeIn), 0, duration),
-          sampled ? ramp : clamp(number(item.fadeOut), 0, duration));
+          sampled ? ramp : Math.max(ramp, clamp(number(item.fadeIn), 0, duration)),
+          sampled ? ramp : Math.max(ramp, clamp(number(item.fadeOut), 0, duration)),
+          segmentEdgeFadeIn, segmentEdgeFadeOut);
       }
       source.connect(amp).connect(input);
       if (active) {
@@ -428,7 +466,8 @@ function assetIds(project, start = -Infinity, end = Infinity, selected, sources)
 
 function scheduleKey(project) {
   return JSON.stringify([
-    extent(project), project.loop, project.buses,
+    extent(project), project.loop,
+    (project.buses ?? []).map(bus => [bus.id, bus.fx]),
     project.tracks.map(track => [
       track.id, track.kind, track.instrument, track.sampleMap, track.clips, track.notes, track.fx, track.bus,
       track.automation, track.duck,
@@ -441,14 +480,30 @@ function scheduleKey(project) {
 export class Engine {
   #project = { tracks: [], duration: 0, loop: null };
   #key = scheduleKey(this.#project);
+  #decodeAsset;
+  #invalidateAsset;
   #audio;
   #samples = new Float32Array(1024);
   #buffers = new Map();
   #bufferBytes = 0;
   #pending = new Map();
+  #assetGenerations = new Map();
   #position = 0;
   #run = null;
   #playRequest = null;
+
+  /**
+   * Supply an alternate validated local-library decoder without teaching the
+   * transport about filesystem paths or catalogue storage.
+   * @param {{decodeAsset?: (id:string, context:BaseAudioContext)=>Promise<AudioBuffer>, invalidateAsset?: (id:string)=>void}} [adapter]
+   */
+  constructor({ decodeAsset = decodeAudioAsset, invalidateAsset = invalidateAudioAsset } = {}) {
+    if (typeof decodeAsset !== 'function' || typeof invalidateAsset !== 'function') {
+      throw new TypeError('Audio asset adapter requires decodeAsset and invalidateAsset functions.');
+    }
+    this.#decodeAsset = decodeAsset;
+    this.#invalidateAsset = invalidateAsset;
+  }
 
   #context() {
     if (!this.#audio) {
@@ -461,8 +516,14 @@ export class Engine {
   #decode(id, context, buffers = this.#buffers, jobs = this.#pending) {
     if (buffers.has(id)) return Promise.resolve(buffers.get(id));
     if (jobs.has(id)) return jobs.get(id);
-    const pending = decodeAudioAsset(id, context)
+    const generation = this.#assetGenerations.get(id) ?? 0;
+    let pending;
+    pending = this.#decodeAsset(id, context)
       .then(buffer => {
+        if ((this.#assetGenerations.get(id) ?? 0) !== generation) {
+          if (jobs.get(id) === pending) jobs.delete(id);
+          return this.#decode(id, context, buffers, jobs);
+        }
         if (buffers === this.#buffers) {
           const bytes = buffer.numberOfChannels * buffer.length * 4;
           while (this.#bufferBytes + bytes > 512 * 1024 * 1024 && buffers.size) {
@@ -474,7 +535,7 @@ export class Engine {
         buffers.set(id, buffer);
         return buffer;
       })
-      .finally(() => jobs.delete(id));
+      .finally(() => { if (jobs.get(id) === pending) jobs.delete(id); });
     jobs.set(id, pending);
     return pending;
   }
@@ -497,7 +558,11 @@ export class Engine {
     const old=this.#buffers.get(id);
     if(old) this.#bufferBytes-=old.numberOfChannels*old.length*4;
     this.#buffers.delete(id);
-    if(invalidate) invalidateAudioAsset(id);
+    if(invalidate) {
+      this.#assetGenerations.set(id,(this.#assetGenerations.get(id)??0)+1);
+      this.#pending.delete(id);
+      this.#invalidateAsset(id);
+    }
   }
 
   /** Replace the project and reset the transport without decoding its assets. */
@@ -539,7 +604,7 @@ export class Engine {
   pause() {
     this.#playRequest = null;
     this.#position = this.time;
-    this.#clearRun();
+    this.#clearRun({ fade: MIX_RAMP_SECONDS });
   }
 
   stop() {
@@ -565,8 +630,8 @@ export class Engine {
     this.#position = clamp(position, 0, extent(snapshot));
     const wasRunning = !!this.#run;
     if (this.#run) {
-      if (key === previousKey) mixTracks(snapshot, this.#run.graph);
-      else this.#clearRun();
+      if (key === previousKey) mixTracks(snapshot, this.#run.graph, this.#audio, true);
+      else this.#clearRun({ fade: MIX_RAMP_SECONDS });
     }
     return wasRunning ? this.#prepare(snapshot).then(loaded => {
       if (this.#project === snapshot && (loaded || key !== previousKey)) this.#start(this.#position);
@@ -574,7 +639,7 @@ export class Engine {
   }
 
   #start(position) {
-    this.#clearRun();
+    this.#clearRun({ fade: MIX_RAMP_SECONDS });
     const context = this.#context();
     const end = extent(this.#project);
     const loop = loopRange(this.#project, context.sampleRate);
@@ -596,14 +661,28 @@ export class Engine {
     if (this.#run === run) run.timer = setInterval(() => this.#tick(run), TICK_MS);
   }
 
-  #clearRun() {
+  #clearRun({ fade = 0 } = {}) {
     const run = this.#run;
     if (!run) return;
     this.#run = null;
     clearInterval(run.timer);
+    if (fade > 0 && this.#audio?.state !== 'closed' && Number.isFinite(this.#audio?.currentTime)) {
+      const now = this.#audio.currentTime;
+      const releaseAt = now + fade;
+      const gain = run.graph.master.gain;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(number(gain.value), now);
+      gain.linearRampToValueAtTime(0, releaseAt);
+      for (const source of run.sources) {
+        try { source.stop(releaseAt); } catch { /* The source may already have ended. */ }
+      }
+      // Let the short master release reach the output before disconnecting the graph.
+      setTimeout(() => run.graph.master.disconnect(), Math.ceil(fade * 1000) + 5);
+      return;
+    }
     run.graph.master.disconnect();
     for (const source of run.sources) {
-      source.stop();
+      try { source.stop(); } catch { /* The source may already have ended. */ }
       source.disconnect();
     }
     run.sources.clear();
