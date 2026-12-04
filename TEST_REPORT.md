@@ -1,5 +1,12 @@
 # Test report
 
+## Audio-engine checkpoint (`4bfcefd`)
+
+- `npm run test:unit`: 14 passed, including actual OfflineAudioContext low-pass DSP response, short mixer ramps, scheduled note-edge behavior, and stale decode repair.
+- `npm test`: 29 browser/API tests passed; 1 opt-in soak skipped.
+- The 32-track Chrome check reported 124 ms startup, 16.7 ms median and p95 animation intervals, 26.6 MB JS heap, and a live master meter. These figures are synthetic browser measurements, not an attended device-underrun test.
+- SFZ/SF2 engine integration remains pending; no unsupported instrument is represented as playable.
+
 ## Responsive UI checkpoint (`480fc80`)
 
 - `npm run test:unit`: 12 passed.

@@ -14,6 +14,8 @@ The baseline contains multitrack audio/MIDI and mix editing, localhost project p
 
 Added windowed arrangement rendering, shared decode caching, local sample search and preview, independent project heads, opt-in video proxies, offline loudness measurement and optional WAV/MP3 mastering. Subset SFZ onboarding is available via the CLI. Import-time and edit-time audio guardrails are documented in the architecture.
 
+Audio-engine checkpoint `4bfcefd` adds short gain/pan/mute ramps, click-safe transport releases, clip-boundary fades, stable-ID decoder injection, and stale-decode repair fencing. Real DSP and cache-race regressions are covered. Full SFZ playback remains in progress; the current engine adapter does not claim that every library definition is playable.
+
 ### Earlier checkpoints
 
 The responsive UI checkpoint `480fc80` is integrated on `develop`. It keeps project actions grouped at compact widths, improves Inspector sizing, adds semantic workspace landmarks and a keyboard skip link, and preserves the existing editor selectors. The 1440×900 and 1024×768 browser checks passed.
