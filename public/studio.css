@@ -14,6 +14,10 @@
   --positive: #7dd5ab;
   --danger: #ff9997;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --bg: var(--canvas);
+  --muted: var(--secondary);
+  --head: 164px;
+  --row: 65px;
   font: 13px/1.45 Inter, "Segoe UI", system-ui, sans-serif;
   color: var(--text);
   background: var(--canvas);
@@ -63,6 +67,7 @@ input[type="range"] {
 button {
   font-weight: 600;
   white-space: nowrap;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
 }
 
 body button:not(:disabled):hover,
@@ -112,9 +117,10 @@ body .topbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 14px;
+  gap: 7px 10px;
   min-block-size: 60px;
-  padding: 9px 16px;
+  min-inline-size: 0;
+  padding: 8px 14px;
   border-block-end: 1px solid var(--line);
   background: linear-gradient(#202227, #17191d);
 }
@@ -139,12 +145,23 @@ body .brand {
 
 body .project-title {
   min-inline-size: 0;
-  max-inline-size: 22rem;
+  flex: 0 1 18rem;
+  max-inline-size: 18rem;
   margin: 0;
   color: var(--text);
   font-size: 13px;
   font-weight: 630;
   overflow-wrap: anywhere;
+}
+
+.topbar .project-title #project {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .transport,
@@ -181,11 +198,30 @@ body .timecode {
   min-inline-size: 0;
   color: var(--secondary);
   font: 11px/1.4 var(--mono);
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status:is(.online, .is-online, [data-state="online"]) {
   color: var(--positive);
+}
+
+.header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  margin-inline-start: auto;
+}
+
+.session-meta {
+  min-inline-size: 0;
+  max-inline-size: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 body .workspace {
@@ -226,6 +262,11 @@ body .inspector {
   overflow-wrap: anywhere;
 }
 
+body .inspector {
+  container-name: inspector;
+  container-type: inline-size;
+}
+
 body .arrangement {
   position: relative;
   isolation: isolate;
@@ -257,6 +298,16 @@ body .section-title {
   font: inherit;
 }
 
+.workspace-heading {
+  flex: none;
+  margin: 0 4px 0 2px;
+  color: var(--secondary);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+
 .section-title :is(button, select) {
   letter-spacing: normal;
 }
@@ -271,6 +322,11 @@ body .section-title {
 
 .inspector label {
   color: var(--secondary);
+}
+
+.inspector label {
+  min-inline-size: 0;
+  font-size: 11px;
 }
 
 .inspector :is(h3, h4) {
@@ -557,6 +613,36 @@ body .import-button:hover {
   outline-offset: 2px;
 }
 
+.visually-hidden:not(:focus-within, :active) {
+  position: absolute !important;
+  inline-size: 1px !important;
+  block-size: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link {
+  position: fixed;
+  z-index: 20;
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  padding: 8px 12px;
+  transform: translateY(calc(-100% - 12px));
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
 body .note {
   min-block-size: 0;
   padding: 0;
@@ -597,6 +683,68 @@ body .trackhead.selected {
 @container (max-width: 630px) {
   .editor > .toolbar .spacer {
     display: none;
+  }
+}
+
+@container (max-width: 720px) {
+  .editor > .toolbar {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+
+  .editor > .toolbar :is(button, select) {
+    padding-inline: 6px;
+  }
+
+  .editor > .toolbar select {
+    max-inline-size: 6.5rem;
+  }
+
+  .editor > .toolbar .zoom input[type="range"] {
+    inline-size: 4rem;
+  }
+}
+
+@media (max-width: 1120px) {
+  body .topbar {
+    gap: 6px 8px;
+    padding-inline: 12px;
+  }
+
+  body .project-title {
+    flex-basis: 15rem;
+    max-inline-size: 15rem;
+  }
+
+  .session-meta {
+    max-inline-size: 11rem;
+    font-size: 11px;
+  }
+
+  body .timecode {
+    min-block-size: 32px;
+    padding-inline: 8px;
+    font-size: 15px;
+  }
+}
+
+@media (max-width: 720px) {
+  body .topbar {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  body .project-title {
+    flex-basis: 12rem;
+    max-inline-size: 12rem;
+  }
+
+  .session-meta {
+    max-inline-size: 8rem;
+  }
+
+  .header-actions {
+    margin-inline-start: 0;
   }
 }
 
@@ -650,7 +798,28 @@ body .trackhead.selected {
 @media (pointer: coarse) {
   .topbar :is(button, select),
   .toolbar :is(button, select),
-  .asset {
+  .asset,
+  .dock-resize {
     min-block-size: 36px;
+  }
+
+  .dock-resize {
+    block-size: 24px;
+    min-block-size: 24px;
+  }
+}
+
+@container inspector (max-width: 220px) {
+  body .inspector label {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 5px;
+  }
+
+  body .inspector label > :is(input, select) {
+    inline-size: 100%;
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 }
