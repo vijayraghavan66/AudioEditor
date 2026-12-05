@@ -26,6 +26,6 @@ Run its pattern checks with:
 TITAN_PYTHON=/path/to/python-with-mido node --test tests/project-titan-patterns.test.mjs
 ```
 
-The current WAVs are stereo 48 kHz / 24-bit. FFmpeg EBU R128 reads show no clipped samples. Core true peaks are A −2.4 dBTP, B −2.3 dBTP and C −2.4 dBTP; motif-layer versions are A −1.2 dBTP, B −2.2 dBTP and C −1.3 dBTP. The layer-bus gains were lowered after an earlier render approached 0 dBTP.
+The current WAVs are stereo 48 kHz / 24-bit, 14.162 seconds long (the nominal eight bars are 14.118 seconds; the renderer adds a 44 ms tail). FFmpeg EBU R128 and independent 4× true-peak checks found no clipped samples. Core true peaks are A −2.4 dBTP, B −2.3 dBTP and C −2.6 dBTP; motif-layer versions are A −1.2 dBTP, B −2.2 dBTP and C −1.0 dBTP. Layer-bus gains were reduced after earlier renders approached 0 dBTP.
 
 These measurements check headroom and signal balance; they do not establish that the grooves feel compelling. The short audios and editable tracks are for user audition. No 60–90 second score is created until the user chooses a core direction.
