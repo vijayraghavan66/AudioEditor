@@ -58,3 +58,9 @@ npm run intelligence -- evaluate plan.json --audio local-render.wav
 ```
 
 Set `SAMPLE_CATALOGUE_ROOT` and `CINESCORE_INTELLIGENCE_DB` to configure the local library and SQLite index. Only relative sample paths and metadata enter the index. See [AI-native intelligence](docs/AI-NATIVE-INTELLIGENCE.md) for feature limits, filtering, profile feedback, and migration details.
+
+For supervised persistent composition jobs, see [AI task setup](docs/AI-TASKS.md). Generated edits stay in a revision-fenced review proposal until a human approves them.
+
+The built-in **Music Director** dock submits two durable proposals, presents both note layouts and the proposed edit list, and supports local A/B synth audition before explicit approval. The browser stores only task IDs to restore the review; provider credentials remain in the local studio process. Choosing `zcode-ai` sends only the bounded symbolic scene/profile context to the configured provider; it cannot call studio tools or apply edits. Without provider configuration, use the deterministic CPU provider.
+
+For a first local check, start CineScore, open the lower-dock **Music Director**, and enter a brief such as “dark reveal, 96 BPM, D minor, 12 seconds.” To constrain it with supported Indian context, explicitly name both a supported raga and tala, for example “Hindustani raga Bhairavi, tala Teentaal, tonic D.” Inspect the paired MIDI previews and operation list, then approve one option. These previews synthesize the plan's MIDI tracks only; sample recommendations are auditioned separately through **Browse local samples**.

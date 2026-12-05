@@ -44,6 +44,7 @@ test('local AI intelligence indexes synthetic audio, searches, plans, applies an
     expect(results.items).toHaveLength(1);
     expect(results.items[0].sourcePath).toBe('audio/kick-impact.wav');
     expect(results.items[0].sha256).toBeUndefined();
+    expect(results.items[0].contentId).toMatch(/^[a-f0-9]{64}$/);
 
     const planResponse = await request.post('/api/intelligence/plan', { headers, data:{
       brief:{ title:'Kick reveal', description:'kick impact for a dark reveal', duration:8, bpm:96, key:'D', scale:'phrygian' },
@@ -61,7 +62,9 @@ test('local AI intelligence indexes synthetic audio, searches, plans, applies an
     expect((await applied.json()).applied).toBe(operations.length);
     const updated = await (await request.get('/api/project', { timeout })).json();
     expect(updated.revision).toBeGreaterThan(project.revision);
-    expect(updated.project.tracks.filter(track => track.kind === 'midi')).toHaveLength(3);
+    expect(updated.project.tracks.filter(track => track.kind === 'midi')).toHaveLength(
+      project.project.tracks.filter(track => track.kind === 'midi').length + plan.tracks.length,
+    );
 
     const feedback = await request.post('/api/intelligence/feedback', { headers, data:{ sampleId:results.items[0].id, profileId:'cinematic-reveal', context:'composition', action:'like', score:1 }, timeout });
     expect(feedback.status()).toBe(201);

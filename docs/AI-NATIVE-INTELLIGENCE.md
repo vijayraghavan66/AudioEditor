@@ -64,6 +64,26 @@ npm run intelligence -- plan brief.json --profile cinematic-reveal --seed 17
 
 The planner creates a deterministic, editable MIDI arrangement from the scene arc, profile, and bounded preference inputs. It can accept an injected symbolic-generation provider or sample retriever. By default, it uses its CPU-only MIDI planner and local indexed samples. It does not claim that the deterministic planner is a trained generative music model. Plans include an `apply_edits` operation batch; read the current project revision before applying it. Applying a plan adds MIDI and cue edits. Recommended audio samples remain separate until a user imports or places them.
 
+### Indian-music planning starter
+
+Scene briefs can optionally select a small curated raga/tala vocabulary. This adds named swara constraints to the generated motif, a tala cycle and subdivision grid, and provenance/limitations in the plan:
+
+```json
+{
+  "title": "Temple reveal",
+  "duration": 12,
+  "bpm": 96,
+  "indianMusic": {
+    "system": "hindustani",
+    "raga": "bhupali",
+    "tala": "teentaal",
+    "tonic": "D"
+  }
+}
+```
+
+Available starter ragas: `bhupali`, `yaman`, `kafi`, `bhairavi` (Hindustani), and `mohanam` (Carnatic). Available talas: `teentaal`, `keherva`, `dadra`, `rupak`, `adi`, and `misra_chapu`. Plans also return role-based sample-search hints for common instruments such as tabla/tanpura/sitar or mridangam/tambura/veena. These are catalogue search terms, not evidence that an instrument exists in the library or that its sample is playable; preview and compatibility review remain necessary. The vocabulary is intentionally compact and inspectable. Its equal-temperament note mapping does not model gamaka, microtonal intonation, full prayoga/phrase grammar, accompaniment, or the variation of a specific tradition. Each record carries provenance and a confidence estimate; have a knowledgeable musician review and refine a result before applying it. Injected symbolic providers are checked against the selected raga pitch classes and eighth-matra timing grid.
+
 To evaluate a locally rendered WAV against objective heuristics:
 
 ```sh

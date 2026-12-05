@@ -11,6 +11,11 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createSampleCatalogue } from './sample-catalogue.mjs';
 import { createIntelligenceService } from './scripts/intelligence/service.mjs';
+import { planMidiImport } from './scripts/intelligence/midi-import.mjs';
+import { loadCompositionProvider } from './scripts/ai-provider.mjs';
+import { loadCompositionEngineModules, publicCompositionEngines } from './scripts/composition-engines.mjs';
+import { createTaskRunner } from './scripts/task-runner.mjs';
+import { createCompositionPlan, PRODUCTION_PROFILES } from './scripts/intelligence/music-director.mjs';
 import { runTool } from './scripts/control.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -87,6 +92,42 @@ const sampleCatalogue = createSampleCatalogue({
   registerAsset: asset => { insertAsset.run(asset.id, asset.name, asset.size, asset.type); return getAsset.get(asset.id); },
 });
 const intelligence = createIntelligenceService({ root: process.env.SAMPLE_CATALOGUE_ROOT ?? resolve(root, 'samples') });
+let compositionProvider;
+try { compositionProvider = await loadCompositionProvider(); }
+catch (error) {
+  console.error(`Configured CineScore provider could not be loaded (${error?.name ?? 'Error'}).`);
+  compositionProvider = { id:'unavailable', configured:false, generateNotes:async () => null };
+}
+let localCompositionEngines = new Map();
+try { localCompositionEngines = await loadCompositionEngineModules(); }
+catch (error) { console.error(`Configured local composition engines could not be loaded (${error?.name ?? 'Error'}).`); }
+const taskRunner = createTaskRunner({
+  db,
+  getRevision: () => snapshot().revision,
+  generate: async (request, { signal, onProgress }) => {
+    const engine = request.provider === 'zcode-ai' ? compositionProvider : localCompositionEngines.get(request.provider);
+    if (request.provider !== 'deterministic-cpu' && !engine?.configured) throw new Error(`Composition engine ${request.provider} is not configured`);
+    onProgress({ phase:'retrieving-local-context', completed:0.15 });
+    const profileId = request.profileId ?? 'cinematic-reveal';
+    const profile = intelligence.store.getProfile(profileId)?.settings ?? PRODUCTION_PROFILES[profileId];
+    if (!profile) throw new TypeError(`Unknown production profile: ${profileId}`);
+    const plan = await createCompositionPlan(request.brief, {
+      profileId, profile, seed:request.seed ?? 1, sampleLimit:request.sampleLimit ?? 8,
+      sampleSearch: async ({ query, limit }) => intelligence.search({ text:query, profileId, context:'composition', limit }),
+      symbolicProvider: engine?.configured
+        ? input => engine.generateNotes(input, { signal, onProgress })
+        : undefined,
+    });
+    if (signal.aborted) throw signal.reason;
+    onProgress({ phase:'proposal-ready', completed:0.9 });
+    const operations = intelligence.planToOperations(plan, { name:request.brief.title });
+    return { plan, operations, summary:{ trackCount:plan.tracks.length, noteCount:plan.tracks.reduce((n, track) => n + track.notes.length, 0), sampleCount:plan.samples.length } };
+  },
+  apply: async (proposal, revision) => runTool('apply_edits', {
+    revision, label:`Apply supervised AI composition: ${proposal.plan.brief.title}`.slice(0, 256), operations:proposal.operations,
+  }, 'ai-task'),
+});
+taskRunner.recover();
 const updateProject = db.prepare('UPDATE project SET revision = ?, json = ? WHERE singleton = 1');
 const addActivity = db.prepare('INSERT INTO activity VALUES (?, ?, ?, ?)');
 const addRevision = db.prepare('INSERT INTO project_history VALUES (?, ?, ?, ?, ?)');
@@ -226,14 +267,24 @@ function validateProject(project) {
       check(['sine', 'triangle', 'square', 'sawtooth', 'sample'].includes(track.instrument), `${path}.instrument`);
       if (track.instrument==='sample') {
         check(Array.isArray(track.sampleMap)&&track.sampleMap.length>0&&track.sampleMap.length<=128,`${path}.sampleMap`);
-        const roots=new Set();
-        for(const zone of track.sampleMap){check(record(zone)&&Number.isInteger(zone.pitch)&&number(zone.pitch,0,127)&&!roots.has(zone.pitch),`${path}.sampleMap pitch`);roots.add(zone.pitch);reference(zone.asset,`${path}.sampleMap asset`);check(getAsset.get(zone.asset)?.type.startsWith('audio/'),`${path}.sampleMap audio`);}
+        const zones=new Set();
+        for(const zone of track.sampleMap){
+          check(record(zone)&&Number.isInteger(zone.pitch)&&number(zone.pitch,0,127),`${path}.sampleMap pitch`);
+          const lowPitch=zone.lowPitch??0, highPitch=zone.highPitch??127, velocityLow=zone.velocityLow??0, velocityHigh=zone.velocityHigh??1;
+          check(Number.isInteger(lowPitch)&&number(lowPitch,0,127)&&Number.isInteger(highPitch)&&number(highPitch,lowPitch,127),`${path}.sampleMap key range`);
+          check(number(velocityLow,0,1)&&number(velocityHigh,velocityLow,1)&&velocityLow<velocityHigh,`${path}.sampleMap velocity range`);
+          check(zone.articulation===undefined||name(zone.articulation),`${path}.sampleMap articulation`);
+          const key=[zone.pitch,lowPitch,highPitch,velocityLow,velocityHigh,zone.articulation??''].join(':');
+          check(!zones.has(key),`${path}.sampleMap duplicate zone`);zones.add(key);
+          reference(zone.asset,`${path}.sampleMap asset`);check(getAsset.get(zone.asset)?.type.startsWith('audio/'),`${path}.sampleMap audio`);
+        }
       }
       check(Array.isArray(track.notes) && (notes+=track.notes.length)<=60000,'note count');
       collection(track.notes, `${path}.notes`, (note, notePath) => {
         check(Number.isInteger(note.pitch) && number(note.pitch, 0, 127), `${notePath}.pitch`);
         check(timedRange(note.start,note.duration), `${notePath}.timing`);
         check(number(note.velocity, 0, 1), `${notePath}.velocity`);
+        if(note.articulation!==undefined)check(name(note.articulation),`${notePath}.articulation`);
       });
     }
   });
@@ -972,6 +1023,88 @@ async function route(req, res) {
     return json(res, 200, intelligence.searchKnowledge({ query:query.get('q') ?? undefined,
       kind:query.get('kind') ?? undefined, subject:query.get('subject') ?? undefined,
       predicate:query.get('predicate') ?? undefined, limit }));
+  }
+  if (path === '/api/ai/provider') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    return json(res, 200, {
+      defaultProvider:'deterministic-cpu',
+      engines:publicCompositionEngines({ zcodeAi:compositionProvider, modules:localCompositionEngines }),
+      zcodeAi:{ configured:compositionProvider.configured,
+        mode:compositionProvider.configured ? 'supervised-symbolic-adapter' : 'not-configured',
+        message:compositionProvider.configured ? 'Generated notes remain a proposal until reviewed.' : 'Configure Z.ai credentials and model, or set CINESCORE_AI_PROVIDER_MODULE for a local adapter.' },
+    });
+  }
+  if (path === '/api/ai/prepare-midi-import') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && assetId.test(input.assetId ?? ''), 'MIDI asset ID');
+    check(Number.isSafeInteger(input.revision) && input.revision >= 0, 'MIDI import revision');
+    if (snapshot().revision !== input.revision) throw new HttpError(409, 'Arrangement changed. Read the latest project revision and prepare this MIDI import again.');
+    const asset = getAsset.get(input.assetId);
+    if (!asset || asset.type !== 'audio/midi' || asset.size > 16 * 1024 * 1024) throw new HttpError(422, 'Choose a registered MIDI asset up to 16 MiB.');
+    check(input.offset === undefined || (typeof input.offset === 'number' && Number.isFinite(input.offset) && input.offset >= 0 && input.offset <= 86400), 'MIDI import offset');
+    check(input.sampleMappings === undefined || Array.isArray(input.sampleMappings), 'MIDI sample mappings');
+    let prepared;
+    try { prepared = planMidiImport(readFileSync(resolve(assetDir, asset.id)), { offset:input.offset ?? 0, mappings:input.sampleMappings ?? [] }); }
+    catch (error) { throw new HttpError(422, error.message); }
+    const families = [...new Set(prepared.tracks.map(track => track.instrumentFamily))];
+    const sampleMatches = Object.fromEntries(families.map(family => [family, intelligence.search({ text:family, filters:{ family }, context:'composition', limit:3 })]));
+    return json(res, 200, { revision:input.revision, ...prepared, sampleMatches,
+      instructions:'Review track/program groups and sampleMatches. Import any chosen contentId through import_sample_candidate, add it to sampleMappings, then apply the returned operations at this exact revision.' });
+  }
+  if (path === '/api/ai/tasks') {
+    if (method === 'GET') {
+      const query = new URL(req.url, 'http://localhost').searchParams;
+      const limit = Number(query.get('limit') ?? 50);
+      check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'AI task limit');
+      return json(res, 200, { items:taskRunner.list({ limit }) });
+    }
+    if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && record(input.brief), 'AI composition brief');
+    const provider = input.provider ?? 'deterministic-cpu';
+    check(typeof provider === 'string' && /^[a-z][a-z0-9._-]{0,63}$/.test(provider), 'AI provider');
+    if (provider !== 'deterministic-cpu' && !(provider === 'zcode-ai' ? compositionProvider.configured : localCompositionEngines.get(provider)?.configured)) {
+      throw new HttpError(503, `Composition engine ${provider} is not configured. Configure its local adapter in CINESCORE_COMPOSITION_ENGINE_MODULES.`);
+    }
+    const task = taskRunner.create({ provider, baseRevision:snapshot().revision, idempotencyKey:input.idempotencyKey ?? null,
+      request:{ brief:input.brief, profileId:input.profileId ?? 'cinematic-reveal', seed:input.seed ?? 1, sampleLimit:input.sampleLimit ?? 8, provider } });
+    return json(res, 202, task);
+  }
+  if (path.startsWith('/api/ai/tasks/')) {
+    const match = /^\/api\/ai\/tasks\/([0-9a-f-]{36})(?:\/(cancel|approve|retry))?$/.exec(path);
+    if (!match) throw new HttpError(404, 'AI task not found');
+    const [, id, action] = match;
+    if (!action) {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      const task = taskRunner.get(id);
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 200, task);
+    }
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    if (action === 'cancel') {
+      const task = taskRunner.cancel(id);
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 200, task);
+    }
+    if (action === 'retry') {
+      const task = taskRunner.retry(id);
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 202, task);
+    }
+    const input = await readProjectUpdate(req);
+    check(record(input), 'AI task approval');
+    try {
+      const task = await taskRunner.approve(id, { approved:input.approved, revision:input.revision });
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 200, task);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(error.message.includes('changed') || error.message.includes('revision') ? 409 : 422, error.message);
+    }
   }
   if (path === '/api/sample-catalogue') {
     if (method !== 'GET') return methodNotAllowed(res, 'GET');

@@ -368,13 +368,21 @@ function envelope(param, when, from, to, duration, gain, fadeIn, fadeOut, edgeFa
   }
 }
 
-function sampleZone(track, note) {
-  let best;
-  for (const zone of track.sampleMap ?? []) {
-    if (!best || Math.abs(zone.pitch - note.pitch) < Math.abs(best.pitch - note.pitch)) best = zone;
-  }
-  return best;
+export function selectSampleZone(track, note) {
+  const zones = track.sampleMap ?? [];
+  const pitchZones = zones.filter(zone => note.pitch >= (zone.lowPitch ?? 0) && note.pitch <= (zone.highPitch ?? 127));
+  const inRange = pitchZones.length ? pitchZones : zones;
+  const velocityZones = inRange.filter(zone => (note.velocity ?? .72) >= (zone.velocityLow ?? 0) && (note.velocity ?? .72) <= (zone.velocityHigh ?? 1));
+  const usable = velocityZones.length ? velocityZones : inRange;
+  return usable.reduce((best, zone) => {
+    if (!best) return zone;
+    const articulation = note.articulation ? Number(zone.articulation === note.articulation) : 0;
+    const bestArticulation = note.articulation ? Number(best.articulation === note.articulation) : 0;
+    return articulation > bestArticulation || (articulation === bestArticulation && Math.abs(zone.pitch-note.pitch) < Math.abs(best.pitch-note.pitch)) ? zone : best;
+  }, null);
 }
+
+const sampleZone = selectSampleZone;
 
 function scheduleRange(context, project, graph, buffers, from, to, when, active) {
   project.tracks.forEach((track, index) => {

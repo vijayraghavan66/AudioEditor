@@ -67,3 +67,13 @@ Use **Projects** to create and switch between autosaved projects. Named copies r
 ## AI-native sample intelligence
 
 The local CLI and MCP can incrementally index a configured sample folder, search by tags and acoustic features, rank instrument compatibility, learn explicit preferences, and plan editable MIDI cues. **Browse local samples** adds an intelligent-match mode after indexing. Audio stays local; SQLite stores only relative paths, fingerprints, metadata, and measurements. See [AI-native intelligence](docs/AI-NATIVE-INTELLIGENCE.md) for setup, limits, commands, and API/MCP operations.
+
+Optional symbolic composition engines can be connected through local adapters; generated notes remain supervised proposals in the Music Director. See [composition engine adapters](docs/COMPOSITION-ENGINES.md) for the contract, structured tools, local setup, and third-party license boundaries.
+
+## Music Director and supervised composition
+
+Open **Music Director** in the lower dock and describe a scene. CineScore prepares two composition proposals, shows their MIDI note layouts and edit operations, and lets you audition each variation locally through the DAW's synth renderer. The saved arrangement stays unchanged until you explicitly approve one proposal against its displayed revision. Proposal tasks persist across restarts and resume safely; an edit is never automatically replayed after an uncertain apply.
+
+The deterministic CPU provider works offline. To use the optional Z.ai symbolic-note provider, configure `CINESCORE_ZAI_API_KEY`, `CINESCORE_ZAI_MODEL`, and optionally `CINESCORE_ZAI_PROTOCOL` in the environment that launches CineScore. A custom local provider can be loaded with `CINESCORE_AI_PROVIDER_MODULE`; details and limits are in [supervised AI tasks](docs/AI-TASKS.md). No provider key is stored in a project or sent to the browser.
+
+The Music Director recognizes a small curated set of explicitly named Indian raga/tala pairs and tonic values. This is a constraint-based composition aid with provenance and confidence labels, not a full theory corpus. In **Browse local samples → Intelligent match**, choose a production profile, filter by instrument family/role, scene, key, mode and tempo, compare two local previews A/B, and record explicit sample feedback. The local preview uses MIDI oscillators; retrieved samples are auditioned separately in the sample browser.

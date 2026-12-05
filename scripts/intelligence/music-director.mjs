@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createRagaAwareMotif, validateIndianMusicRequest } from './indian-music.mjs';
 
 const LIMITS = Object.freeze({ duration: 600, bpmMin: 20, bpmMax: 300, noteMax: 4096, cueMax: 128 });
 const NOTE_NAMES = Object.freeze(['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']);
@@ -88,7 +89,8 @@ export function validateSceneBrief(brief) {
   if (duration <= 0) throw new TypeError('duration must be greater than zero');
   const bpm = brief.bpm ?? PRODUCTION_PROFILES['cinematic-reveal'].tempo;
   if (!finite(bpm) || bpm < LIMITS.bpmMin || bpm > LIMITS.bpmMax) throw new TypeError(`bpm must be between ${LIMITS.bpmMin} and ${LIMITS.bpmMax}`);
-  const key = brief.key ?? PRODUCTION_PROFILES['cinematic-reveal'].key;
+  const indianMusic = validateIndianMusicRequest(brief.indianMusic);
+  const key = indianMusic?.tonic.name ?? brief.key ?? PRODUCTION_PROFILES['cinematic-reveal'].key;
   pitchClass(key);
   const scale = brief.scale ?? PRODUCTION_PROFILES['cinematic-reveal'].scale;
   if (!Object.hasOwn(SCALES, scale)) throw new TypeError(`Unsupported scale: ${scale}`);
@@ -114,7 +116,7 @@ export function validateSceneBrief(brief) {
   return {
     title: typeof brief.title === 'string' && brief.title.trim() ? brief.title.trim().slice(0, 120) : 'Untitled scene',
     description: typeof brief.description === 'string' ? brief.description.trim().slice(0, 2000) : '',
-    duration, bpm, key, scale, tension: curve, cuePoints: cues,
+    duration, bpm, key, scale, indianMusic, tension: curve, cuePoints: cues,
   };
 }
 
@@ -122,7 +124,9 @@ function makeNotes({ lane, brief, profile, preferences, random }) {
   const beat = 60 / brief.bpm;
   const bar = beat * 4;
   const root = pitchClass(brief.key);
-  const intervals = SCALES[brief.scale];
+  const intervals = brief.indianMusic
+    ? brief.indianMusic.raga.notes.map(note => note.semitone)
+    : SCALES[brief.scale];
   const notes = [];
   const laneRegister = lane === 'bed' ? 3 : lane === 'pulse' ? 2 : profile.register;
   const densityFactor = clamp(preferences.density ?? profile.density, 0.1, 1.5);
@@ -175,6 +179,15 @@ export async function createCompositionPlan(briefInput, options = {}) {
     gain: lane === 'bed' ? 0.4 : lane === 'pulse' ? 0.65 : 0.7,
     role: lane, notes: makeNotes({ lane, brief, profile, preferences, random }),
   }));
+  let indianMeter = null;
+  if (brief.indianMusic) {
+    const motif = createRagaAwareMotif({ duration: brief.duration, bpm: brief.bpm, indianMusic: brief.indianMusic, seed,
+      tonicMidi: 60 + pitchClass(brief.indianMusic.tonic.name) });
+    const motifTrack = tracks.find(track => track.role === 'motif');
+    motifTrack.notes = motif.notes;
+    motifTrack.musicalConstraints = motif.constraints;
+    indianMeter = motif.meter;
+  }
   if (typeof options.symbolicProvider === 'function') {
     const supplied = await options.symbolicProvider({ brief, profile, seed, tracks: structuredClone(tracks) });
     if (supplied !== undefined && supplied !== null) tracks = mergeSymbolicTracks(tracks, supplied, brief);
@@ -184,6 +197,9 @@ export async function createCompositionPlan(briefInput, options = {}) {
     const found = await options.sampleSearch({
       query: brief.description || brief.title, tags: [...(profile.sampleTags ?? [])], bpm: brief.bpm,
       key: brief.key, scale: brief.scale, duration: brief.duration, limit: options.sampleLimit ?? 8,
+      indianMusic: brief.indianMusic ? { system: brief.indianMusic.system, raga: brief.indianMusic.raga.id,
+        tala: brief.indianMusic.tala.id, tonic: brief.indianMusic.tonic.name,
+        instrumentHints: brief.indianMusic.instrumentHints } : null,
     });
     if (!Array.isArray(found)) throw new TypeError('sampleSearch must return an array');
     samples = found.slice(0, options.sampleLimit ?? 8).map((sample, index) => normalizeSample(sample, index, brief, profile));
@@ -195,11 +211,19 @@ export async function createCompositionPlan(briefInput, options = {}) {
     schemaVersion: 1,
     id: stableId('plan', [brief, profile.id ?? profileId, seed]),
     seed, brief, profile: profile.id ?? profileId,
+    musicContext: brief.indianMusic ? {
+      system: brief.indianMusic.system, tonic: brief.indianMusic.tonic.name,
+      raga: { id: brief.indianMusic.raga.id, name: brief.indianMusic.raga.name, arohana: [...brief.indianMusic.raga.arohana], avarohana: [...brief.indianMusic.raga.avarohana], swaras: [...brief.indianMusic.raga.notes], provenance: brief.indianMusic.raga.provenance },
+      tala: { id: brief.indianMusic.tala.id, name: brief.indianMusic.tala.name, matras: brief.indianMusic.tala.matras, vibhag: [...brief.indianMusic.tala.vibhag], markers: structuredClone(brief.indianMusic.tala.markers), cycleSeconds: indianMeter?.cycleSeconds },
+      instrumentHints: brief.indianMusic.instrumentHints.map(item => ({ ...item })),
+      source: brief.indianMusic.source, confidence: brief.indianMusic.confidence, limitations: [...brief.indianMusic.limitations],
+    } : null,
     preferences: { density: preferences.density ?? profile.density, velocityScale: preferences.velocityScale ?? 1 },
     tracks, samples, cuePoints: cues,
     decisions: [
       `Used ${brief.key} ${brief.scale} at ${brief.bpm} BPM for the requested scene.`,
       `Shaped note density and velocity from ${brief.tension.length} tension control points.`,
+      ...(brief.indianMusic ? [`Constrained the motif to the ${brief.indianMusic.raga.name} starter swaras and ${brief.indianMusic.tala.name} cycle; expressive ornamentation is not modeled.`] : []),
       samples.length ? `Retrieved ${samples.length} local sample candidate(s); each retains its catalog identity.` : 'No sample retriever was provided; the plan uses editable MIDI tracks only.',
     ],
     evaluation: { iteration: 0, status: 'planned', measurements: null, findings: [] },
@@ -236,6 +260,13 @@ function mergeSymbolicTracks(existing, supplied, brief) {
       const start = asSeconds(note.start, `symbolicProvider note ${index} start`);
       const duration = asSeconds(note.duration, `symbolicProvider note ${index} duration`);
       if (duration <= 0 || start + duration > brief.duration + 0.001) throw new TypeError(`symbolicProvider note ${index} exceeds scene duration`);
+      if (brief.indianMusic) {
+        const tonic = pitchClass(brief.indianMusic.tonic.name);
+        const allowed = brief.indianMusic.raga.notes.some(swara => (tonic + swara.semitone) % 12 === note.pitch % 12);
+        if (!allowed) throw new TypeError(`symbolicProvider note ${index} pitch is outside the selected raga swara set`);
+        const grid = 60 / brief.bpm / 2;
+        if (Math.abs(start / grid - Math.round(start / grid)) > 0.001) throw new TypeError(`symbolicProvider note ${index} start is not aligned to the tala subdivision grid`);
+      }
       return { id: stableId('provider-note', [trackIndex, index, note]), pitch: note.pitch, start, duration, velocity: finite(note.velocity) ? clamp(note.velocity, 0.05, 1) : 0.6, role: incoming.role ?? 'provider' };
     });
     if (target) target.notes = safeNotes;

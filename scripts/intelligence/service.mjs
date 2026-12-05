@@ -52,7 +52,7 @@ function mapIndexedSample(record) {
 function publicSample(row) {
   const inferred = inferInstrumentMetadata({ name: row.name, family: row.instruments?.[0]?.family ?? row.metadata?.family, tags: row.tags });
   return {
-    id: row.id, name: row.name, sourcePath: row.sourcePath, tags: row.tags,
+    id: row.id, contentId: row.sha256, name: row.name, sourcePath: row.sourcePath, tags: row.tags,
     features: row.features, instruments: row.instruments, metadata: row.metadata ?? {},
     inferredInstrument: inferred, preferenceScore: row.preferenceScore ?? 0,
   };

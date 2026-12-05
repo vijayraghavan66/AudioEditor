@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import sqlite3
 import subprocess
 import tempfile
@@ -22,9 +23,25 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SAMPLE_ROOT = ROOT / "samples"
-DEFAULT_CATALOG = SAMPLE_ROOT / "catalog.sqlite"
+SAMPLE_ROOT = Path(os.environ.get("SAMPLE_CATALOGUE_ROOT", ROOT / "samples")).expanduser().resolve()
+DEFAULT_CATALOG = Path(os.environ.get("CINESCORE_SAMPLE_CATALOGUE_DB", SAMPLE_ROOT / "catalog.sqlite")).expanduser().resolve()
 SAMPLE_RATE = 48_000
+
+
+def sample_selection() -> dict:
+    try:
+        config = json.loads(os.environ.get("CINESCORE_MIDI_SAMPLE_SELECTION", "{}"))
+    except json.JSONDecodeError as error:
+        raise RuntimeError("CINESCORE_MIDI_SAMPLE_SELECTION must be a JSON object") from error
+    required = {"bowed", "bass", "brass", "drums"}
+    if not isinstance(config, dict) or not required.issubset(config):
+        raise RuntimeError("Configure bowed, bass, brass and drum mappings in CINESCORE_MIDI_SAMPLE_SELECTION")
+    for family in ("bowed", "bass", "brass"):
+        entry=config[family]
+        if not isinstance(entry,dict) or not isinstance(entry.get("instrument"),str) or not isinstance(entry.get("roots"),dict):
+            raise RuntimeError(f"Configure instrument and root-note searches for {family}")
+    if not isinstance(config["drums"],dict): raise RuntimeError("Configure drum pitch-to-ID mappings")
+    return config
 
 
 def row_by_id(db: sqlite3.Connection, asset_id: str) -> dict:
@@ -168,29 +185,17 @@ def render(midi_path: Path, output_dir: Path, catalog: Path) -> dict:
     db.row_factory = sqlite3.Row
     cache: dict[str, np.ndarray] = {}
 
-    # Keyed sampled instruments. Root notes come from the local SFZ/sample catalogue.
-    longbow_names = {
-        "A#3": 58, "C4": 60, "D4": 62, "E4": 64, "F#4": 66,
-        "G#4": 68, "A#4": 70, "C5": 72, "D5": 74, "E5": 76, "F#5": 78,
-    }
-    longbow = {midi: catalog_search(db, "LongBow", note) for note, midi in longbow_names.items()}
-    bass_names = {"A1": 33, "E1": 28, "E2": 40}
-    bass = {midi: catalog_search(db, "Synth bass", note, "%ATMD_FatBass%") for note, midi in bass_names.items()}
-    brass = {
-        58: catalog_search(db, "AT700", "Bb3", "%AT700_BrassStab_Bb3%"),
-        65: catalog_search(db, "AT700", "F4", "%AT700_BrassStab_F4%"),
-    }
-    drum_ids = {
-        35: "smp_a0477292d94012428575e62fb5ea19a9d3125a03", 36: "smp_81d2414707a450aafad832648f20194c682b30b4",
-        38: "smp_a8e3b4e222a93638ec27c10073118b0ae6715422", 39: "smp_a8e3b4e222a93638ec27c10073118b0ae6715422",
-        40: "smp_08057c23820ca0344edf13aefdfd47d0b4d9c14c", 41: "smp_5385ad1c9a826c273193fc6c39fb941d36cf26be",
-        42: "smp_f0b4326c4c3fbb3695452f6c3a26a611e41011b5", 43: "smp_5385ad1c9a826c273193fc6c39fb941d36cf26be",
-        44: "smp_5de39994ae9dc5153fde625d2095f24e6afadea2", 45: "smp_0821aab85fe466fd1b180b83405220223d23d1a1",
-        46: "smp_0435fb231cdc3a2a2a66d468ee6e2db2ddb45719", 47: "smp_5385ad1c9a826c273193fc6c39fb941d36cf26be",
-        48: "smp_0821aab85fe466fd1b180b83405220223d23d1a1", 49: "smp_e82b9d722cb8ba7298e213dee2ca4cda453f14df",
-        50: "smp_5385ad1c9a826c273193fc6c39fb941d36cf26be", 57: "smp_e82b9d722cb8ba7298e213dee2ca4cda453f14df",
-    }
-    drums = {pitch: row_by_id(db, asset_id) for pitch, asset_id in drum_ids.items()}
+    # Instrument labels, note roots and asset IDs come from local configuration.
+    selections = sample_selection()
+    families = {}
+    for family in ("bowed", "bass", "brass"):
+        spec = selections[family]
+        families[family] = {
+            int(pitch): catalog_search(db, spec["instrument"], note, spec.get("pathLike"))
+            for note, pitch in spec["roots"].items()
+        }
+    drums = {int(pitch): row_by_id(db, asset_id) for pitch, asset_id in selections["drums"].items()}
+    longbow, bass, brass = families["bowed"], families["bass"], families["brass"]
 
     tpqn, tempo, tracks = read_midi(midi_path)
     seconds_per_tick = tempo / 1_000_000.0 / tpqn
@@ -207,16 +212,16 @@ def render(midi_path: Path, output_dir: Path, catalog: Path) -> dict:
         program = next(iter(track["programs"].values()), 0)
         if any(n["channel"] == 9 for n in track["notes"]):
             role, samples, gain = "drums", drums, 0.72
-            label = "VCSL + CLR sample drums"
+            label = "Catalogue drum samples"
         elif program == 38:
             role, samples, gain = "bass", bass, 0.52
-            label = "AudioTools FatBass sampled notes"
+            label = "Catalogue bass samples"
         elif program == 61:
             role, samples, gain = "brass", brass, 0.40
-            label = "AudioTools BrassStab sampled notes"
+            label = "Catalogue brass samples"
         else:
             role, samples, gain = "bowed", longbow, 0.34
-            label = "VCSL Bowed Psaltery LongBow"
+            label = "Catalogue bowed samples"
 
         stem = np.zeros_like(mix)
         pan = (-0.35 if role == "bowed" else (0.20 if role == "brass" else 0.0))

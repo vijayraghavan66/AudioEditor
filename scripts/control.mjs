@@ -4,19 +4,21 @@ const num=(minimum,maximum)=>({type:'number',minimum,maximum});
 const str={type:'string',minLength:1,maxLength:256}, id=str;
 const bool={type:'boolean'}, time=num(0,86400), length=num(.001,86400);
 const pitch={...num(0,127),type:'integer'};
-const instrument={enum:['sine','triangle','square','sawtooth']};
+const instrument={enum:['sine','triangle','square','sawtooth','sample']};
 const obj=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
 const freeObject={type:'object',properties:{},required:[],additionalProperties:true};
 const queryText={type:'string',maxLength:256};
+const sampleZone=obj({pitch,asset:{type:'string',pattern:'^[0-9a-f]{64}$'},lowPitch:pitch,highPitch:pitch,velocityLow:num(0,1),velocityHigh:num(0,1),articulation:queryText},['pitch','asset']);
 const spec={
- add_track:obj({id,name:str,kind:{enum:['audio','midi']},instrument},['id','name','kind']),
+ add_track:obj({id,name:str,kind:{enum:['audio','midi']},instrument,sampleMap:{type:'array',minItems:1,maxItems:128,items:sampleZone},midiProgram:{...num(0,127),type:'integer'},midiChannel:{...num(0,15),type:'integer'},instrumentFamily:str},['id','name','kind']),
+ set_midi_instrument:obj({track:id,instrument,sampleMap:{type:'array',minItems:1,maxItems:128,items:sampleZone},midiProgram:{...num(0,127),type:'integer'},midiChannel:{...num(0,15),type:'integer'},instrumentFamily:str},['track','instrument']),
  mix_track:obj({track:id,gain:num(0,4),pan:num(-1,1),mute:bool,solo:bool},['track']),
  move_track:obj({track:id,index:{...num(0,4095),type:'integer'}}),
  place_audio:obj({track:id,id,name:str,asset:{type:'string',pattern:'^[0-9a-f]{64}$'},start:time,duration:length,offset:time,gain:num(0,4)},['track','asset','start','duration']),
  edit_clip:obj({track:id,id,start:time,offset:time,duration:length,gain:num(0,4),fadeIn:time,fadeOut:time},['track','id']),
  remove_clip:obj({track:id,id}),
- add_note:obj({track:id,id,pitch,start:time,duration:length,velocity:num(0,1)},['track','pitch','start','duration','velocity']),
- edit_note:obj({track:id,id,pitch,start:time,duration:length,velocity:num(0,1)},['track','id']),
+ add_note:obj({track:id,id,pitch,start:time,duration:length,velocity:num(0,1),articulation:queryText},['track','pitch','start','duration','velocity']),
+ edit_note:obj({track:id,id,pitch,start:time,duration:length,velocity:num(0,1),articulation:queryText},['track','id']),
  remove_note:obj({track:id,id}),
  add_cue:obj({id,name:str,time},['name','time']),
  set_loop:obj({start:time,end:time}),
@@ -35,6 +37,14 @@ export const tools=[
  {name:'cancel_sample_index',description:'Stop an active local sample-index job. Completed file rows remain indexed and the next run resumes from unchanged-file fingerprints.',inputSchema:obj({jobId:{type:'string',pattern:'^[0-9a-f-]{36}$'}}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
  {name:'search_samples',description:'Search the local indexed catalogue by text/tags, optional acoustic reference sample, instrument and musical filters. Results include explainable acoustic and instrument compatibility scores.',inputSchema:obj({query:queryText,referenceSampleId:{type:'string',pattern:'^[a-f0-9]{64}$'},instrument:queryText,role:queryText,family:queryText,category:queryText,license:queryText,tag:queryText,key:queryText,mode:queryText,genre:queryText,scene:queryText,tempoMin:num(0,400),tempoMax:num(0,400),minDuration:num(0,86400),maxDuration:num(0,86400),profileId:queryText,context:queryText,limit:{...num(1,100),type:'integer'},offset:{...num(0,500),type:'integer'}},[]),annotations:{readOnlyHint:true}},
  {name:'list_production_profiles',description:'List the built-in and user-saved production profiles and their musical settings.',inputSchema:obj({}),annotations:{readOnlyHint:true}},
+ {name:'list_composition_engines',description:'List configured symbolic composition engines and their capabilities. Engine-generated MIDI remains a proposal until reviewed.',inputSchema:obj({}),annotations:{readOnlyHint:true}},
+ {name:'import_sample_candidate',description:'Import one chosen local sample search result into the managed media pool and return its asset ID. Use this before assigning the sample to a MIDI track.',inputSchema:obj({contentId:{type:'string',pattern:'^[a-f0-9]{64}$'}}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'prepare_midi_import',description:'Analyze a registered MIDI asset and return revision-fenced track/note operations plus explainable local sample matches. Review the plan, optionally import a chosen sample match, then apply operations at the same revision.',inputSchema:obj({assetId:{type:'string',pattern:'^[a-f0-9]{64}$'},revision,offset:time,sampleMappings:{type:'array',maxItems:128,items:obj({program:{...num(0,127),type:'integer'},channel:{...num(0,15),type:'integer'},assetId:{type:'string',pattern:'^[a-f0-9]{64}$'},rootPitch:pitch})}},['assetId','revision']),annotations:{readOnlyHint:true}},
+ {name:'create_composition_task',description:'Queue a supervised symbolic composition using a configured engine. This creates a persistent proposal only; it never edits the arrangement. Read the task and project revision, preview the MIDI, then ask the user before calling approve_composition_task.',inputSchema:obj({brief:{type:'object',properties:{title:queryText,description:{type:'string',maxLength:2000},duration:time,bpm:num(20,300),key:queryText,scale:queryText,tension:{type:'array',maxItems:32,items:obj({time,level:num(0,1)})},cuePoints:{type:'array',maxItems:128,items:obj({name:str,time})},indianMusic:freeObject},required:['duration'],additionalProperties:false},provider:{type:'string',pattern:'^[a-z][a-z0-9._-]{0,63}$'},profileId:queryText,seed:{type:'integer',minimum:0,maximum:4294967295},sampleLimit:{...num(0,20),type:'integer'},idempotencyKey:{type:'string',minLength:1,maxLength:128,pattern:'^[\\w.:/-]+$'}},['brief']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'get_composition_task',description:'Read a persistent composition task and its proposal, progress, status, and revision fence.',inputSchema:obj({taskId:{type:'string',pattern:'^[0-9a-f-]{36}$'}}),annotations:{readOnlyHint:true}},
+ {name:'cancel_composition_task',description:'Cancel a queued or running composition task without changing the project.',inputSchema:obj({taskId:{type:'string',pattern:'^[0-9a-f-]{36}$'}}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'retry_composition_task',description:'Retry a failed or interrupted composition task. It creates a proposal only and still requires human review before application.',inputSchema:obj({taskId:{type:'string',pattern:'^[0-9a-f-]{36}$'}}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'approve_composition_task',description:'Apply one reviewed composition proposal at its exact source revision. Ask the user for explicit approval first; stale proposals are rejected.',inputSchema:obj({taskId:{type:'string',pattern:'^[0-9a-f-]{36}$'},revision,approved:{const:true}}),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:'plan_composition',description:'Create a reproducible editable MIDI composition plan from a scene brief and local ranked sample candidates. No audio is generated or mutated; inspect the returned plan and operations, then explicitly apply operations with apply_edits after reading the current project.',inputSchema:obj({brief:{type:'object',properties:{title:queryText,description:{type:'string',maxLength:2000},duration:time,bpm:num(20,300),key:queryText,scale:queryText,tension:{type:'array',maxItems:32,items:obj({time,level:num(0,1)})},cuePoints:{type:'array',maxItems:128,items:obj({name:str,time})}},required:['duration'],additionalProperties:false},profileId:queryText,seed:{type:'integer',minimum:0,maximum:4294967295},preferences:obj({density:{enum:['more','less','increase','decrease']},intensity:{enum:['more','less','increase','decrease']}},[]),sampleLimit:{...num(0,20),type:'integer'}},['brief']),annotations:{readOnlyHint:true}},
  {name:'evaluate_composition',description:'Evaluate a plan using caller-supplied local render measurements and optional human feedback. Reports objective heuristic findings only; it cannot certify subjective listening quality.',inputSchema:obj({plan:freeObject,measurements:obj({peakDbfs:num(-120,24),silenceRatio:num(0,1),detectedBpm:num(0,400),integratedLufs:num(-120,24),durationSeconds:num(0,86400)},[]),feedback:queryText,iteration:{...num(0,100),type:'integer'}},['plan','measurements']),annotations:{readOnlyHint:true}},
  {name:'record_sample_feedback',description:'Record an explicit local like/use/dislike rating for one indexed sample in a named production context. This updates preference rankings without training a model.',inputSchema:obj({profileId:queryText,sampleId:{type:'string',pattern:'^[a-f0-9]{64}$'},context:queryText,action:{enum:['like','use','dislike','skip']},score:num(-1,1),details:freeObject},['action','score']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
@@ -68,8 +78,19 @@ function apply(project,operations,allowRemoval){
   if((op.endsWith('_clip')||op==='place_audio')&&t.kind==='midi')throw Error(`${t.id} is not an audio track`);
   const nextId=()=>id??randomUUID();
   switch(op){
-   case 'add_track':{const {name,kind,instrument}=fields;insert(project.tracks,{id,name,kind,clips:[],gain:1,pan:0,mute:false,solo:false,color:kind==='midi'?'#b494ce':'#79bac6',...(kind==='midi'?{notes:[],instrument:instrument??'triangle'}:{})});break;}
+   case 'add_track':{const {name,kind,instrument,sampleMap,midiProgram,midiChannel,instrumentFamily}=fields;insert(project.tracks,{id,name,kind,clips:[],gain:1,pan:0,mute:false,solo:false,color:kind==='midi'?'#b494ce':'#79bac6',...(kind==='midi'?{notes:[],instrument:instrument??'triangle',...(sampleMap?{sampleMap}:{}),...(midiProgram!==undefined?{midiProgram}:{}),...(midiChannel!==undefined?{midiChannel}:{}),...(instrumentFamily?{instrumentFamily}:{})}:{})});break;}
    case 'mix_track':Object.assign(t,fields);break;
+   case 'set_midi_instrument':{
+    if(t.kind!=='midi')throw Error(`${t.id} is not a MIDI track`);
+    const {instrument,sampleMap,midiProgram,midiChannel,instrumentFamily}=fields;
+    if(instrument==='sample'&&!sampleMap&&!t.sampleMap?.length)throw Error('A sample instrument needs at least one registered sample zone');
+    t.instrument=instrument;
+    if(sampleMap)t.sampleMap=sampleMap;else if(instrument!=='sample'){delete t.sampleMap;delete t.sampleBank;}
+    if(midiProgram!==undefined)t.midiProgram=midiProgram;
+    if(midiChannel!==undefined)t.midiChannel=midiChannel;
+    if(instrumentFamily!==undefined)t.instrumentFamily=instrumentFamily;
+    break;
+   }
    case 'move_track':if(fields.index>=project.tracks.length)throw Error('Track index is out of bounds');project.tracks.splice(project.tracks.indexOf(t),1);project.tracks.splice(fields.index,0,t);break;
    case 'place_audio':insert(t.clips,{id:nextId(),name:'Audio clip',offset:0,gain:1,fadeIn:0,fadeOut:0,...fields});break;
    case 'edit_clip':{const c=get(t.clips,id,'clip');Object.assign(c,fields);c.fadeIn=Math.min(c.fadeIn,c.duration);c.fadeOut=Math.min(c.fadeOut,c.duration);break;}
@@ -97,6 +118,14 @@ export async function runTool(name,args={},actor='model'){
  }
  if(name==='intelligence_status')return request('intelligence/status');
  if(name==='list_production_profiles')return request('intelligence/profiles');
+ if(name==='list_composition_engines')return request('ai/provider');
+ if(name==='import_sample_candidate')return authenticatedPost(`sample-catalogue/${args.contentId}/import`,{});
+ if(name==='prepare_midi_import')return authenticatedPost('ai/prepare-midi-import',args);
+ if(name==='create_composition_task')return authenticatedPost('ai/tasks',{...args,provider:args.provider??'deterministic-cpu'});
+ if(name==='get_composition_task')return request(`ai/tasks/${args.taskId}`);
+ if(name==='cancel_composition_task')return authenticatedPost(`ai/tasks/${args.taskId}/cancel`,{});
+ if(name==='retry_composition_task')return authenticatedPost(`ai/tasks/${args.taskId}/retry`,{});
+ if(name==='approve_composition_task')return authenticatedPost(`ai/tasks/${args.taskId}/approve`,{approved:args.approved,revision:args.revision});
  if(name==='index_sample_library')return authenticatedPost('intelligence/index',args);
  if(name==='cancel_sample_index')return authenticatedPost(`intelligence/jobs/${args.jobId}/cancel`,{});
  if(name==='search_samples'){
@@ -145,8 +174,12 @@ export async function runTool(name,args={},actor='model'){
  const state=await request('project');
  if(state.revision!==args.revision)throw Error(`Revision conflict (current r${state.revision}). Read the project before retrying.`);
  const project=apply(state.project,args.operations,args.allowRemoval);
- const assets=args.operations.some(o=>o.op==='place_audio')?await request('assets'):[];
- for(const op of args.operations)if(op.op==='place_audio'&&!assets.some(a=>a.id===op.asset&&a.type.startsWith('audio/')&&a.type!=='audio/midi'))throw Error(`Not a registered audio asset: ${op.asset}`);
+ const needsAssets=args.operations.some(o=>o.op==='place_audio'||(['add_track','set_midi_instrument'].includes(o.op)&&o.sampleMap));
+ const assets=needsAssets?await request('assets'):[];
+ for(const op of args.operations){
+  if(op.op==='place_audio'&&!assets.some(a=>a.id===op.asset&&a.type.startsWith('audio/')&&a.type!=='audio/midi'))throw Error(`Not a registered audio asset: ${op.asset}`);
+  if(['add_track','set_midi_instrument'].includes(op.op)&&op.sampleMap)for(const zone of op.sampleMap)if(!assets.some(a=>a.id===zone.asset&&a.type.startsWith('audio/')&&a.type!=='audio/midi'))throw Error(`Not a registered sample-map asset: ${zone.asset}`);
+ }
  const {token}=await request('session');
  const saved=await request('project',{method:'PUT',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({revision:args.revision,project,label:args.label,actor})});
  return {revision:saved.revision,applied:args.operations.length,activity:saved.activity[0]};
