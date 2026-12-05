@@ -22,6 +22,7 @@ const spec={
  transpose_notes:obj({track:id,semitones:{...num(-48,48),type:'integer'},start:time,end:time},['track','semitones']),
  remove_note:obj({track:id,id}),
  add_cue:obj({id,name:str,time},['name','time']),
+ edit_cue:obj({id,name:str,time},['id']),
  set_loop:obj({start:time,end:time}),
  clear_loop:obj({}),
  set_session:obj({name:str,key:str,bpm:num(20,400),fps:num(1,120),master:num(0,2),duration:time},[]),
@@ -109,6 +110,7 @@ function apply(project,operations,allowRemoval){
    }
    case 'remove_clip':case 'remove_note':{if(allowRemoval!==true)throw Error('Removal requires explicit allowRemoval after user approval');const items=isNote?t.notes:t.clips;items.splice(items.indexOf(get(items,id,isNote?'note':'clip')),1);break;}
    case 'add_cue':insert(project.markers,{id:nextId(),...fields});break;
+   case 'edit_cue':Object.assign(get(project.markers,id,'cue'),fields);break;
    case 'set_loop':project.loop=fields;break;
    case 'clear_loop':project.loop=null;break;
    case 'set_session':Object.assign(project,fields);break;

@@ -61,6 +61,7 @@ function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
 function stableId(prefix, value) {
   return `${prefix}-${createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)}`;
 }
+export function compositionCueId(plan, cue) { return stableId('cue', [plan.id, cue]); }
 function asSeconds(value, label, max = LIMITS.duration) {
   if (!finite(value) || value < 0 || value > max) throw new TypeError(`${label} must be between 0 and ${max} seconds`);
   return value;
@@ -286,13 +287,14 @@ export function planToOperations(plan, { name = plan.brief.title, includeSession
   if (includeSession) operations.push({ op: 'set_session', name: String(name).slice(0, 256), key: plan.brief.key, bpm: plan.brief.bpm, duration: plan.brief.duration });
   for (const track of plan.tracks) {
     if (track.kind !== 'midi') continue;
-    operations.push({ op: 'add_track', id: track.id, name: track.name, kind: 'midi', instrument: track.instrument });
+    operations.push({ op: 'add_track', id: track.id, name: track.name, kind: 'midi', instrument: track.instrument,
+      ...(track.sampleMap?.length?{sampleMap:track.sampleMap}:{}) });
     operations.push({ op: 'mix_track', track: track.id, gain: track.gain });
     for (const note of track.notes) {
       operations.push({ op: 'add_note', track: track.id, id: note.id, pitch: note.pitch, start: note.start, duration: note.duration, velocity: note.velocity });
     }
   }
-  for (const cue of plan.cuePoints) operations.push({ op: 'add_cue', id: stableId('cue', [plan.id, cue]), name: cue.name, time: cue.time });
+  for (const cue of plan.cuePoints) operations.push({ op: 'add_cue', id: compositionCueId(plan, cue), name: cue.name, time: cue.time });
   if (operations.length > 512) throw new RangeError(`Composition plan has ${operations.length} edits; the Studio accepts at most 512 per batch`);
   return operations;
 }

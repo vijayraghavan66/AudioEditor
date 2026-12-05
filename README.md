@@ -15,6 +15,8 @@ On macOS this opens `http://127.0.0.1:4317`. Pass `npm start -- --no-open` for a
 
 ## Start scoring
 
+The default screen is the chat-first **Chat** workspace: describe music, attach a scene or reference audio, review task progress and timestamped cues, audition versions, and open the exact score proposal in **Studio** for editing. For video scoring, provider-consent behavior, synthetic acceptance and real-Mac acceptance steps, see [Chat-first film scoring](docs/CHAT-FIRST-FILM-SCORING.md).
+
 1. Open **Quick Start**, then import stems, MIDI, or picture. On an empty arrangement you can **Load synthetic starter** to explore a three-track, editable cue. It is optional and never replaces a nonempty arrangement.
 2. Press **Play** to unlock audio. Click the ruler to seek and Shift-drag to loop. Change **Ruler display** to **Timecode** for picture work (non-drop-frame labels).
 3. Shift-click or ⌘-click audio clips to edit them as a group. Drag to move the group without changing internal timing. To crossfade, overlap two adjacent clips on the same track, select both, and click **Crossfade**. It sets linked linear fades over the overlap; the Inspector can edit those fades individually.

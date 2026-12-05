@@ -13,12 +13,13 @@ import {decodeAudioAsset} from './audio-cache.js';
 import {VideoSync} from './video.js';
 import {parseMidi, parseMidiTracks, writeMidi} from './formats.js';
 import {mountMusicDirector} from './music-director.js';
+import {mountChatWorkspace} from './chat-workspace.js';
 const $=id=>document.getElementById(id), uid=()=>crypto.randomUUID(), engine=new Engine();
 let instrumentBanks={};
 let selectedNotes=new Set(), showingDock=true;
 const group=new Set(), groupKey=(t,c)=>JSON.stringify([t.id,c.id]);
 const chosenClips=()=>p.tracks.flatMap(t=>t.clips.filter(c=>group.has(groupKey(t,c))||(t.id===chosen&&c.id===selection)).map(c=>({t,c})));
-let p, revision=-1, token, activity=[], assets=[], chosen='', selection='', noteId='', dock='mixer', undo=[], redo=[], px=36, busy=false, ready=false, errorTimer, video, videoSync, loopRange, copied, musicDirector;
+let p, revision=-1, activeProjectId='', token, activity=[], assets=[], chosen='', selection='', noteId='', dock='mixer', undo=[], redo=[], px=36, busy=false, ready=false, errorTimer, video, videoSync, loopRange, copied, musicDirector;
 const colors=['#d9a76e','#79bac6','#b494ce','#a5bf83','#e18d82','#8c9cd6'];
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const timeOf=(x,node)=>(x-node.getBoundingClientRect().left)/px;
@@ -30,6 +31,42 @@ const el=(tag,props={},...kids)=>{const n=document.createElement(tag);for(const 
 const btn=(text,fn,pressed)=>el('button',{text,onclick:fn,'aria-pressed':pressed===undefined?undefined:String(pressed)});
 function inform(e){console.error(e);$('notice').textContent=e.message??e;$('notice').hidden=false;clearTimeout(errorTimer);errorTimer=setTimeout(()=>$('notice').hidden=true,6500);}
 async function api(path,options={}){const r=await fetch(`/api/${path}`,options);const data=await r.json();if(!r.ok)throw Error(data.error?.message??data.error??`Request failed (${r.status})`);return data;}
+let chatWorkspace;
+function showChat(){if($('chatRoot'))$('chatRoot').hidden=false;$('studioWorkspace').hidden=true;document.title='CineScore · Chat';}
+async function showStudio(target={}){
+ if(target.projectId){
+  const state=await api('project');
+  if(state.projectId!==target.projectId){
+   const projects=await api('projects'),entry=projects.find(item=>item.id===target.projectId);
+   if(!entry)return inform(Error('The project linked to this score is no longer available.'));
+   if(Number.isSafeInteger(target.revision)&&entry.revision<target.revision)return inform(Error('The linked score revision is newer than this project. Refresh the conversation before opening Studio.'));
+   const switched=await api(`projects/${target.projectId}/activate`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({globalRevision:state.revision})});
+   if(switched.project)accept(switched);
+  }
+ }
+ $('chatRoot').hidden=true;$('studioWorkspace').hidden=false;document.title='CineScore Studio';
+ requestAnimationFrame(()=>{if(p){renderTimeline();renderDock();}});
+}
+function makeChatApi(){
+ const headers={'Content-Type':'application/json',Authorization:`Bearer ${token}`};
+ return {
+  listConversations:()=>api('conversations'),
+  createConversation:()=>api('conversations',{method:'POST',headers,body:'{}'}),
+  loadConversation:id=>api(`conversations/${encodeURIComponent(id)}`),
+  uploadAsset:file=>api('assets',{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file}),
+  sendMessage:(id,payload)=>api(`conversations/${encodeURIComponent(id)}/messages`,{method:'POST',headers,body:JSON.stringify(payload)}),
+  cancelTask:id=>api(`film/tasks/${encodeURIComponent(id)}/cancel`,{method:'POST',headers,body:'{}'}),
+  applyTask:(id,kind,revision)=>kind==='film'?api(`film/tasks/${encodeURIComponent(id)}/apply`,{method:'POST',headers,body:JSON.stringify({approved:true,revision})}):api(`ai/tasks/${encodeURIComponent(id)}/approve`,{method:'POST',headers,body:JSON.stringify({approved:true,revision})}),
+  saveCueSheet:(id,cues)=>api(`film/tasks/${encodeURIComponent(id)}/cues`,{method:'POST',headers,body:JSON.stringify({cues})}),
+  mapSample:(id,trackId,contentId)=>api(`film/tasks/${encodeURIComponent(id)}/map-sample`,{method:'POST',headers,body:JSON.stringify({trackId,contentId})}),
+  subscribe:(id,onUpdate)=>{
+   let stopped=false,initialized=false,previousTasks=new Map(),knownMessages=new Set();
+   const poll=async()=>{try{const data=await api(`conversations/${encodeURIComponent(id)}`);if(!initialized){for(const message of data.messages??[])knownMessages.add(message.id);for(const task of data.tasks??[])previousTasks.set(task.id,task);initialized=true;return;}for(const task of data.tasks??[]){const prior=previousTasks.get(task.id);if(JSON.stringify(prior)!==JSON.stringify(task)){previousTasks.set(task.id,task);onUpdate({type:'task',task});}}for(const message of data.messages??[])if(message.taskId&&message.role==='assistant'&&!knownMessages.has(message.id)){knownMessages.add(message.id);onUpdate({type:'artifact',message});}}catch(error){console.info(`Chat refresh unavailable (${error.name}).`);}};
+   void poll();const timer=setInterval(()=>{if(!stopped)void poll();},900);
+   return()=>{stopped=true;clearInterval(timer);};
+  },
+ };
+}
 musicDirector=mountMusicDirector({el,api,token:()=>token,revision:()=>revision,project:()=>p,inform,onApplied:result=>{if(result?.project&&Number.isSafeInteger(result.revision))accept(result);}});
 async function refreshRestoredMedia(id){
  preview?.pause();
@@ -39,7 +76,7 @@ async function refreshRestoredMedia(id){
  render();
 }
 function setStatus(s){$('status').textContent=s;}
-function accept(data){if(data.revision<=revision)return;revision=data.revision;p=data.project;activity=data.activity??[];musicDirector?.updateProject(p,revision);const valid=chosenClips();group.clear();valid.forEach(({t,c})=>group.add(groupKey(t,c)));if(!clip()){const next=valid[0];if(next){chosen=next.t.id;selection=next.c.id;}else{selection='';if(!track()){chosen=p.tracks[0]?.id??'';noteId='';selectedNotes.clear();}}}engine.update(p).catch(inform);setStatus(`Saved · r${revision}`);render();}
+function accept(data){if(data.revision<=revision)return;revision=data.revision;activeProjectId=data.projectId??activeProjectId;p=data.project;activity=data.activity??[];musicDirector?.updateProject(p,revision);const valid=chosenClips();group.clear();valid.forEach(({t,c})=>group.add(groupKey(t,c)));if(!clip()){const next=valid[0];if(next){chosen=next.t.id;selection=next.c.id;}else{selection='';if(!track()){chosen=p.tracks[0]?.id??'';noteId='';selectedNotes.clear();}}}engine.update(p).catch(inform);setStatus(`Saved · r${revision}`);render();}
 async function save(next,label,mode='edit'){
  if(!p)return false;if(busy){inform('A save is still finishing. Retry this edit once the project is saved.');return false;}busy=true;const old=p;setStatus('Saving…');
  try{const data=await api('project',{method:'PUT',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({revision,project:next,label})});
@@ -249,4 +286,4 @@ dockNode.style.height=`${clamp(parseInt(localStorage.getItem('dockHeight'),10)||
 grip.onpointerdown=e=>{const y=e.clientY,h=dockNode.clientHeight;grip.setPointerCapture(e.pointerId);grip.onpointermove=ev=>{dockNode.style.height=`${clamp(h+y-ev.clientY,90,Math.max(100,Math.min(500,innerHeight*.55)))}px`;};const end=()=>{grip.onpointermove=null;localStorage.setItem('dockHeight',String(dockNode.clientHeight));};grip.onpointerup=grip.onpointercancel=end;};
 
 document.addEventListener('keydown',e=>{if(!p||document.querySelector('dialog[open]')||/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)||document.activeElement?.isContentEditable)return;const mod=e.metaKey||e.ctrlKey;const k=e.key.toLowerCase();if(k===' '&&e.target.tagName!=='BUTTON'){e.preventDefault();togglePlay();}else if(mod&&k==='z'){e.preventDefault();$(e.shiftKey?'redo':'undo').click();}else if(mod&&k==='d'){e.preventDefault();dupe();}else if(mod&&(k==='c'||k==='x')&&chosenClips().length){e.preventDefault();copied=structuredClone(chosenClips().map(({t,c})=>({tid:t.id,c}))); if(k==='x')remove();}else if(mod&&k==='v'&&copied&&track()?.kind!=='midi'&&track()){e.preventDefault();const at=snap(engine.time),[a]=span(copied),one=copied.every(x=>x.tid===copied[0].tid);edit('Paste clips',(q,t)=>copied.forEach(({tid,c})=>(one?t:q.tracks.find(row=>row.id===tid&&row.kind!=='midi')??t).clips.push({...c,id:uid(),start:at+(c.start-a)}))); }else if(k==='backspace'||k==='delete'){e.preventDefault();remove();}else if(k==='s'&&!mod)split();});
-try{const [session,data]=await Promise.all([api('session'),api('project')]);token=session.token;p=data.project;await engine.load(p);ready=true;accept(data);await refreshAssets();instrumentBanks=await fetch('/instruments.json').then(r=>r.ok?r.json():{}).catch(()=>({}));renderDetails();renderTimeline();const stream=new EventSource('/api/events');stream.addEventListener('project',e=>{const data=JSON.parse(e.data);if(!busy&&data.revision>revision){undo=[];redo=[];}accept(data);refreshAssets().catch(inform);});animate();}catch(e){inform(e);setStatus('Initialization failed');}
+try{const [session,data]=await Promise.all([api('session'),api('project')]);token=session.token;p=data.project;await engine.load(p);ready=true;accept(data);chatWorkspace=mountChatWorkspace($('chatRoot'),{api:makeChatApi(),onOpenStudio:showStudio,onApplyScore:async({taskId,taskKind,revision:baseRevision})=>{try{const result=await makeChatApi().applyTask(taskId,taskKind,baseRevision);if(result.project)accept(result.project);else{const current=await api('project');accept(current);}await showStudio({projectId:activeProjectId,revision});}catch(error){inform(error);}},onConversationChange:id=>{const url=new URL(location.href);url.searchParams.set('conversation',id);history.replaceState(null,'',url);}});$('showChat').onclick=showChat;showChat();const selected=new URL(location.href).searchParams.get('conversation');if(selected)await chatWorkspace.openConversation(selected).catch(inform);await refreshAssets();instrumentBanks=await fetch('/instruments.json').then(r=>r.ok?r.json():{}).catch(()=>({}));renderDetails();renderTimeline();const stream=new EventSource('/api/events');stream.addEventListener('project',e=>{const data=JSON.parse(e.data);if(!busy&&data.revision>revision){undo=[];redo=[];}accept(data);refreshAssets().catch(inform);});animate();}catch(e){inform(e);setStatus('Initialization failed');}
