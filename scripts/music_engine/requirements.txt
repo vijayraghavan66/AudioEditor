@@ -1,0 +1,7 @@
+mido==1.3.3
+numpy>=1.26,<3
+torch>=2.0
+transformers>=4.39
+safetensors>=0.4
+peft>=0.7
+huggingface-hub>=0.22
