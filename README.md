@@ -63,3 +63,7 @@ See [development status](DEVELOPMENT_STATUS.md) for remaining limitations. Third
 ## Large sessions and delivery
 
 Use **Projects** to create and switch between autosaved projects. Named copies remain available as snapshots. To opt into silent picture proxies for preview and thumbnails, open `/?pictureProxy=1`; source-audio monitoring and movie delivery still use the original. **Export → Analyze loudness** measures the unmastered mix. WAV and MP3 can optionally target −16 LUFS / −1 dBTP; stems remain unmastered.
+
+## AI-native sample intelligence
+
+The local CLI and MCP can incrementally index a configured sample folder, search by tags and acoustic features, rank instrument compatibility, learn explicit preferences, and plan editable MIDI cues. **Browse local samples** adds an intelligent-match mode after indexing. Audio stays local; SQLite stores only relative paths, fingerprints, metadata, and measurements. See [AI-native intelligence](docs/AI-NATIVE-INTELLIGENCE.md) for setup, limits, commands, and API/MCP operations.

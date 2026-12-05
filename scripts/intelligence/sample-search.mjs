@@ -24,7 +24,7 @@ async function fileSha256(path) {
  * Feature extraction is WAV-only in this dependency-free implementation; other formats
  * remain searchable by filename and supplied metadata until a codec adapter is provided.
  */
-export async function* iterateSampleFiles({ root, metadataFor = () => ({}), featureExtractor = extractAudioFeaturesFromFile, includeFeatures = true, extensions = AUDIO_EXTENSIONS, signal } = {}) {
+export async function* iterateSampleFiles({ root, metadataFor = () => ({}), featureExtractor = extractAudioFeaturesFromFile, includeFeatures = true, extensions = AUDIO_EXTENSIONS, signal, shouldIndex } = {}) {
   if (typeof root !== 'string' || !root.trim()) throw new TypeError('A configured sample root is required');
   const configuredRoot = resolve(root);
   let realRoot;
@@ -46,8 +46,14 @@ export async function* iterateSampleFiles({ root, metadataFor = () => ({}), feat
       const realFile = await realpath(absolute);
       if (!within(realRoot, realFile)) continue;
       const relativePath = relative(realRoot, absolute).split(sep).join('/');
-      const metadata = await metadataFor({ path: relativePath, name: entry.name, extension: ext, size: info.size });
-      const record = { id: stableId(relativePath), sha256: await fileSha256(absolute), path: relativePath, name: entry.name, extension: ext, sizeBytes: info.size, metadata: sanitizeMetadata(metadata), features: null, featureError: null };
+      const sourceMtimeMs = info.mtimeMs;
+      const metadata = await metadataFor({ path: relativePath, name: entry.name, extension: ext, size: info.size, mtimeMs: sourceMtimeMs });
+      const record = { id: stableId(relativePath), path: relativePath, name: entry.name, extension: ext, sizeBytes: info.size, sourceMtimeMs, metadata: sanitizeMetadata(metadata), features: null, featureError: null };
+      if (shouldIndex && !(await shouldIndex(record))) {
+        yield { ...record, skipped: true };
+        continue;
+      }
+      record.sha256 = await fileSha256(absolute);
       if (includeFeatures && ext === '.wav') {
         try { record.features = await featureExtractor(absolute); }
         catch (error) { record.featureError = error.message; }

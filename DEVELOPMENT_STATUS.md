@@ -12,6 +12,17 @@ The baseline contains multitrack audio/MIDI and mix editing, localhost project p
 
 ## Latest development checkpoint
 
+### AI-native sample and composition intelligence (`codex/ai-native-studio`)
+
+Implemented on a feature branch from `develop`, with four isolated workstreams for sample search, SQLite knowledge retrieval, composition planning, and instrument compatibility. The integration adds:
+
+- Configurable, incremental WAV catalogue indexing with bounded extraction, cancellation, stable relative paths, per-file errors, and safe SFZ metadata links. The real user library remains excluded from Git and was not present or analyzed in this cloud checkout.
+- Deterministic acoustic features and explainable retrieval from tags, text, and acoustic vectors; indexed musical facts; GM/SFZ instrument metadata and context-based compatibility ranking.
+- Hardware-independent production profiles, explicit preference feedback, deterministic editable MIDI plans, objective WAV checks, CLI commands, authenticated localhost APIs, and ten MCP tools. Plans are reviewed and applied using the existing revision-safe edit path.
+- A small synthetic WAV/SFZ API fixture and regression coverage. Generated output does not train on or imitate named artists; provider/model adapters remain injectable.
+
+Current cloud verification: `npm run test:unit` **50 passed**; `node --test tests/intelligence-*.test.mjs` **35 passed**; synthetic API acceptance **1 passed**; syntax checks and `git diff --check` passed. The full browser suite could not be run successfully because this cloud runtime lacks its configured Chrome executable. Commit `29e6068` is local on the feature branch. Publishing failed because this checkout has no GitHub HTTPS credentials; the connected GitHub integration is read-only, so no remote branch or PR was created. `develop` and `main` were not changed.
+
 Added windowed arrangement rendering, shared decode caching, local sample search and preview, independent project heads, opt-in video proxies, offline loudness measurement and optional WAV/MP3 mastering. Subset SFZ onboarding is available via the CLI. Import-time and edit-time audio guardrails are documented in the architecture.
 
 Audio-engine checkpoint `4bfcefd` adds short gain/pan/mute ramps, click-safe transport releases, clip-boundary fades, stable-ID decoder injection, and stale-decode repair fencing. Real DSP and cache-race regressions are covered. Full SFZ playback remains in progress; the current engine adapter does not claim that every library definition is playable.

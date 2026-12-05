@@ -14,11 +14,11 @@ const hashes = {
 test('migrates a fresh database and records synthetic sample metadata idempotently', () => {
   const store = createKnowledgeStore({ dbPath: ':memory:' });
   try {
-    assert.equal(store.schemaVersion, 1);
-    assert.equal(store.db.prepare('SELECT version FROM intelligence_schema_migrations').get().version, 1);
+    assert.equal(store.schemaVersion, 2);
+    assert.equal(store.db.prepare('SELECT MAX(version) AS version FROM intelligence_schema_migrations').get().version, 2);
     const kick = {
       id: hashes.kick, sha256: hashes.kick, sourcePath: 'fixtures/kick-96.wav', name: 'Kick 96', mediaType: 'audio/wav',
-      fileSize: 14444, durationSeconds: 1.25, sampleRate: 48000, channels: 1,
+      fileSize: 14444, sourceMtimeMs: 1234, durationSeconds: 1.25, sampleRate: 48000, channels: 1,
       features: { rms: 0.21, peak: 0.9, crestFactor: 4.28, zeroCrossingRate: 0.08, spectralCentroidHz: 1780,
         spectralRolloffHz: 6400, tempoBpm: 96, keyName: 'D', mode: 'minor', frameCount: 60000 },
       tags: ['drum', 'kick', 'cinematic'],
@@ -29,6 +29,9 @@ test('migrates a fresh database and records synthetic sample metadata idempotent
     assert.equal(actual.name, 'Kick 96 Updated');
     assert.equal(actual.sourcePath, 'fixtures/kick-96.wav');
     assert.equal(actual.features.tempoBpm, 96);
+    assert.equal(actual.sourceMtimeMs, 1234);
+    assert.equal(store.sourceIsCurrent({ id:hashes.kick, sourcePath:'fixtures/kick-96.wav', fileSize:14444, sourceMtimeMs:1234 }), true);
+    assert.equal(store.sourceIsCurrent({ id:hashes.kick, sourcePath:'fixtures/kick-96.wav', fileSize:14445, sourceMtimeMs:1234 }), false);
     assert.deepEqual(actual.tags, ['cinematic', 'drum', 'kick']);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM sample_asset').get().count, 1);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM sample_feature').get().count, 1);

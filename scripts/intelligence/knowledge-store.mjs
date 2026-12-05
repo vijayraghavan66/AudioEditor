@@ -4,8 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const schemaVersion = 1;
-const migrationUrl = new URL('../../migrations/intelligence/001-initial.sql', import.meta.url);
+const schemaVersion = 2;
+const migrations = [
+  { version: 1, url: new URL('../../migrations/intelligence/001-initial.sql', import.meta.url) },
+  { version: 2, url: new URL('../../migrations/intelligence/002-index-state.sql', import.meta.url) },
+];
 const featureColumns = {
   rms: 'rms', peak: 'peak', crestFactor: 'crest_factor', zeroCrossingRate: 'zero_crossing_rate',
   spectralCentroidHz: 'spectral_centroid_hz', spectralRolloffHz: 'spectral_rolloff_hz', tempoBpm: 'tempo_bpm',
@@ -55,12 +58,14 @@ function migrate(db) {
   const rows = db.prepare('SELECT version FROM intelligence_schema_migrations ORDER BY version DESC LIMIT 1').get();
   const currentVersion = rows?.version ?? 0;
   if (currentVersion > schemaVersion) throw new Error(`Intelligence database schema ${currentVersion} is newer than supported ${schemaVersion}`);
-  if (currentVersion === schemaVersion) return;
-  const sql = fileURLToPath(migrationUrl);
-  transact(db, () => {
-    db.exec(readFileSync(sql, 'utf8'));
-    db.prepare('INSERT INTO intelligence_schema_migrations(version, applied_at) VALUES (?, ?)').run(schemaVersion, isoNow());
-  });
+  for (const migration of migrations) {
+    if (migration.version <= currentVersion) continue;
+    const sql = fileURLToPath(migration.url);
+    transact(db, () => {
+      db.exec(readFileSync(sql, 'utf8'));
+      db.prepare('INSERT INTO intelligence_schema_migrations(version, applied_at) VALUES (?, ?)').run(migration.version, isoNow());
+    });
+  }
 }
 
 /**
@@ -88,13 +93,13 @@ export function createKnowledgeStore({ dbPath = process.env.CINESCORE_INTELLIGEN
     const metadata = object(sample.metadata, 'sample.metadata');
     const now = isoNow();
     return transact(db, () => {
-      db.prepare(`INSERT INTO sample_asset(id, sha256, name, source_path, media_type, file_size, duration_seconds, sample_rate, channels, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      db.prepare(`INSERT INTO sample_asset(id, sha256, name, source_path, media_type, file_size, source_mtime_ms, duration_seconds, sample_rate, channels, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET sha256=excluded.sha256, name=excluded.name, source_path=excluded.source_path,
-          media_type=excluded.media_type, file_size=excluded.file_size, duration_seconds=excluded.duration_seconds,
+          media_type=excluded.media_type, file_size=excluded.file_size, source_mtime_ms=excluded.source_mtime_ms, duration_seconds=excluded.duration_seconds,
           sample_rate=excluded.sample_rate, channels=excluded.channels, updated_at=excluded.updated_at`).run(
         id, sha256, name, sourcePath, sample.mediaType ?? null,
-        optionalNumber(sample.fileSize, 'fileSize', 0), optionalNumber(sample.durationSeconds ?? features.durationSeconds, 'durationSeconds', 0),
+        optionalNumber(sample.fileSize, 'fileSize', 0), optionalNumber(sample.sourceMtimeMs, 'sourceMtimeMs', 0), optionalNumber(sample.durationSeconds ?? features.durationSeconds, 'durationSeconds', 0),
         optionalNumber(sample.sampleRate ?? features.sampleRate, 'sampleRate', 1), optionalNumber(sample.channels ?? features.channels, 'channels', 1), now, now,
       );
       const values = Object.fromEntries(Object.entries(featureColumns).map(([key]) => [key, optionalNumber(features[key], `features.${key}`)]));
@@ -128,7 +133,7 @@ export function createKnowledgeStore({ dbPath = process.env.CINESCORE_INTELLIGEN
       FROM sample_instrument si JOIN instrument_definition d ON d.id = si.instrument_id WHERE si.sample_id = ? ORDER BY si.compatibility DESC, d.name`).all(id);
     return {
       id: row.id, sha256: row.sha256, name: row.name, sourcePath: row.source_path, mediaType: row.media_type,
-      fileSize: row.file_size, durationSeconds: row.duration_seconds, sampleRate: row.sample_rate, channels: row.channels,
+      fileSize: row.file_size, sourceMtimeMs: row.source_mtime_ms, durationSeconds: row.duration_seconds, sampleRate: row.sample_rate, channels: row.channels,
       updatedAt: row.updated_at,
       features: feature ? { ...JSON.parse(feature.feature_json), rms: feature.rms, peak: feature.peak, crestFactor: feature.crest_factor,
         zeroCrossingRate: feature.zero_crossing_rate, spectralCentroidHz: feature.spectral_centroid_hz,
@@ -291,6 +296,12 @@ export function createKnowledgeStore({ dbPath = process.env.CINESCORE_INTELLIGEN
     );
   }
 
+  function sourceIsCurrent({ id, sourcePath, fileSize, sourceMtimeMs }) {
+    const row = db.prepare('SELECT id, file_size AS fileSize, source_mtime_ms AS sourceMtimeMs FROM sample_asset WHERE id=?').get(asString(id, 'id', 256));
+    return Boolean(row && row.fileSize === fileSize && row.sourceMtimeMs === sourceMtimeMs
+      && sampleById(id)?.sourcePath === relativeSourcePath(sourcePath));
+  }
+
   return {
     db,
     schemaVersion,
@@ -307,6 +318,7 @@ export function createKnowledgeStore({ dbPath = process.env.CINESCORE_INTELLIGEN
     recordPreference,
     preferenceFor,
     addTag,
+    sourceIsCurrent,
     close: () => db.close(),
   };
 }

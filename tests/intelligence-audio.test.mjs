@@ -29,6 +29,7 @@ test('extracts stable duration, channel, level and acoustic features from determ
   assert.equal(first.durationSeconds, 0.12);
   assert.ok(first.rms > 0.3 && first.rms < 0.4);
   assert.ok(first.peak >= 0.49 && first.peak <= 0.5);
+  assert.equal(first.silenceRatio, 0);
   assert.ok(first.zeroCrossingRate > 0.08 && first.zeroCrossingRate < 0.14);
   assert.ok(first.spectralCentroidHz > 300 && first.spectralCentroidHz < 700);
   assert.ok(first.spectralRolloff85Hz >= first.spectralCentroidHz);
@@ -46,6 +47,7 @@ test('supports 8-bit unsigned PCM and silent signals without NaN values', () => 
   const result = extractAudioFeatures(buffer);
   assert.equal(result.rms, 0);
   assert.equal(result.peak, 0);
+  assert.equal(result.silenceRatio, 1);
   assert.equal(result.estimatedTempoBpm, null);
   assert.ok(Object.values(result).filter(value => typeof value === 'number').every(Number.isFinite));
 });

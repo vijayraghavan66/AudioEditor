@@ -10,6 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createSampleCatalogue } from './sample-catalogue.mjs';
+import { createIntelligenceService } from './scripts/intelligence/service.mjs';
+import { runTool } from './scripts/control.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = resolve(root, 'public');
@@ -84,6 +86,7 @@ const sampleCatalogue = createSampleCatalogue({
   assetDir,
   registerAsset: asset => { insertAsset.run(asset.id, asset.name, asset.size, asset.type); return getAsset.get(asset.id); },
 });
+const intelligence = createIntelligenceService({ root: process.env.SAMPLE_CATALOGUE_ROOT ?? resolve(root, 'samples') });
 const updateProject = db.prepare('UPDATE project SET revision = ?, json = ? WHERE singleton = 1');
 const addActivity = db.prepare('INSERT INTO activity VALUES (?, ?, ?, ?)');
 const addRevision = db.prepare('INSERT INTO project_history VALUES (?, ?, ?, ?, ?)');
@@ -857,6 +860,118 @@ async function route(req, res) {
     if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
     requireToken(req, res);
     return json(res, 201, await importAsset(req));
+  }
+  if (path === '/api/intelligence/status') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    return json(res, 200, intelligence.status());
+  }
+  if (path === '/api/intelligence/profiles') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    return json(res, 200, intelligence.listProfiles());
+  }
+  if (path === '/api/intelligence/search') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const limit = Number(query.get('limit') ?? 20);
+    check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'intelligence search limit');
+    const offset = Number(query.get('offset') ?? 0);
+    check(Number.isSafeInteger(offset) && offset >= 0 && offset <= 500, 'intelligence search offset');
+    const optionalNumberParam = key => {
+      if (query.get(key) === null) return undefined;
+      const value = Number(query.get(key));
+      check(Number.isFinite(value) && value >= 0 && value <= 86400, `intelligence search ${key}`);
+      return value;
+    };
+    const filters = {
+      instrument: query.get('instrument') ?? undefined, role: query.get('role') ?? undefined,
+      family: query.get('family') ?? undefined, category: query.get('category') ?? undefined,
+      license: query.get('license') ?? undefined, keyName: query.get('key') ?? undefined,
+      mode: query.get('mode') ?? undefined, genre: query.get('genre') ?? undefined, scene: query.get('scene') ?? undefined,
+      tag: query.get('tag') ?? undefined, tags: query.getAll('tag').filter(Boolean),
+      oneShot: query.has('oneShot') ? query.get('oneShot') === 'true' : undefined,
+      loop: query.has('loop') ? query.get('loop') === 'true' : undefined,
+      tempoMin: optionalNumberParam('tempoMin'), tempoMax: optionalNumberParam('tempoMax'),
+      minDuration: optionalNumberParam('minDuration'), maxDuration: optionalNumberParam('maxDuration'),
+      referenceSampleId: query.get('referenceSampleId') ?? undefined,
+    };
+    for (const key of ['oneShot','loop']) if (query.has(key)) check(['true','false'].includes(query.get(key)), `intelligence search ${key}`);
+    const profileId = query.get('profileId') ?? undefined;
+    const context = query.get('context') ?? 'general';
+    const items = intelligence.search({ text:query.get('q') ?? '', filters, profileId, context, limit, offset });
+    return json(res, 200, { items, count:items.length, index:intelligence.status() });
+  }
+  if (path === '/api/intelligence/index') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input), 'intelligence index request');
+    check(input.full === undefined || bool(input.full), 'intelligence index full');
+    check(input.includeFeatures === undefined || bool(input.includeFeatures), 'intelligence index includeFeatures');
+    return json(res, 202, intelligence.startIndex({ full:input.full === true, includeFeatures:input.includeFeatures !== false }));
+  }
+  if (path.startsWith('/api/intelligence/jobs/')) {
+    const cancel = /^\/api\/intelligence\/jobs\/([0-9a-f-]{36})\/cancel$/.exec(path);
+    if (cancel) {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      requireToken(req, res);
+      const job = intelligence.cancelIndex(cancel[1]);
+      if (!job) throw new HttpError(404, 'Intelligence job not found');
+      return json(res, 200, job);
+    }
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    const id = path.slice('/api/intelligence/jobs/'.length);
+    check(/^[0-9a-f-]{36}$/.test(id), 'intelligence job id');
+    const job = intelligence.jobStatus(id);
+    if (!job) throw new HttpError(404, 'Intelligence job not found');
+    return json(res, 200, job);
+  }
+  if (path === '/api/intelligence/plan') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && record(input.brief), 'composition brief');
+    const plan = await intelligence.plan(input.brief, { profileId:input.profileId, seed:input.seed,
+      preferences:input.preferences, filters:input.filters, sampleLimit:input.sampleLimit });
+    return json(res, 200, { plan, operations:intelligence.planToOperations(plan), index:intelligence.status() });
+  }
+  if (path === '/api/intelligence/apply') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && Number.isSafeInteger(input.revision) && input.revision >= 0 && record(input.plan), 'composition application');
+    const operations = intelligence.planToOperations(input.plan, { name:input.name ?? input.plan.brief?.title });
+    const label = name(input.label) ? input.label.slice(0, 256) : 'Apply AI music director plan';
+    return json(res, 200, await runTool('apply_edits', { revision:input.revision, label, operations }, 'studio'));
+  }
+  if (path === '/api/intelligence/evaluate') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && record(input.plan) && record(input.measurements), 'composition evaluation');
+    return json(res, 200, intelligence.evaluate(input.plan, input.measurements, { feedback:input.feedback, iteration:input.iteration ?? 0 }));
+  }
+  if (path === '/api/intelligence/feedback') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && typeof input.action === 'string' && Number.isFinite(input.score), 'preference feedback');
+    return json(res, 201, intelligence.feedback(input));
+  }
+  if (path === '/api/intelligence/preferences') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && typeof input.profileId === 'string' && record(input.feedback), 'production preference update');
+    return json(res, 200, intelligence.updatePreferences(input.profileId, input.feedback));
+  }
+  if (path === '/api/intelligence/knowledge') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const limit = Number(query.get('limit') ?? 20);
+    check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'musical knowledge limit');
+    return json(res, 200, intelligence.searchKnowledge({ query:query.get('q') ?? undefined,
+      kind:query.get('kind') ?? undefined, subject:query.get('subject') ?? undefined,
+      predicate:query.get('predicate') ?? undefined, limit }));
   }
   if (path === '/api/sample-catalogue') {
     if (method !== 'GET') return methodNotAllowed(res, 'GET');

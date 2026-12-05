@@ -2,7 +2,7 @@
 -- Keep source audio outside this database; rows contain metadata and local relative paths only.
 CREATE TABLE IF NOT EXISTS sample_asset (
   id TEXT PRIMARY KEY,
-  sha256 TEXT NOT NULL UNIQUE,
+  sha256 TEXT NOT NULL,
   name TEXT NOT NULL,
   source_path TEXT NOT NULL,
   media_type TEXT,

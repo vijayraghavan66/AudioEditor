@@ -44,3 +44,17 @@ The `export_project` tool renders the saved revision using the same Web Audio en
 Use the project shelf tools to list named copies, save the current revision under a name, and reopen a copy. Reopening requires the exact current revision and `approved: true` after human confirmation; it makes a new revision, so the previous arrangement stays in history. The shelf references local assets rather than making a backup; export a project bundle to move or back up media.
 
 The bridge does not upload a file by path or report a live browser playhead. Import media via the browser or CLI. The service has one open arrangement per runtime. An externally committed revision is not added to browser undo; it is recoverable via version history.
+
+## Sample intelligence and composition planning
+
+Connect the MCP bridge as above, then use `intelligence_status` and `index_sample_library` to build the local index. Search via `search_samples`, create an editable scene plan with `plan_composition`, and inspect its returned operations before applying them through `apply_edits` at the latest revision. `evaluate_composition` accepts objective measurements from a local render; it does not make a subjective quality claim. The new CLI also exposes indexing, search, profiles, preference feedback, planning, and WAV evaluation:
+
+```sh
+npm run intelligence -- status
+npm run intelligence -- index
+npm run intelligence -- search "low distorted impact"
+npm run intelligence -- plan brief.json --profile cinematic-reveal --seed 17
+npm run intelligence -- evaluate plan.json --audio local-render.wav
+```
+
+Set `SAMPLE_CATALOGUE_ROOT` and `CINESCORE_INTELLIGENCE_DB` to configure the local library and SQLite index. Only relative sample paths and metadata enter the index. See [AI-native intelligence](docs/AI-NATIVE-INTELLIGENCE.md) for feature limits, filtering, profile feedback, and migration details.

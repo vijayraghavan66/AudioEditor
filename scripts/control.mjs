@@ -6,6 +6,8 @@ const bool={type:'boolean'}, time=num(0,86400), length=num(.001,86400);
 const pitch={...num(0,127),type:'integer'};
 const instrument={enum:['sine','triangle','square','sawtooth']};
 const obj=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
+const freeObject={type:'object',properties:{},required:[],additionalProperties:true};
+const queryText={type:'string',maxLength:256};
 const spec={
  add_track:obj({id,name:str,kind:{enum:['audio','midi']},instrument},['id','name','kind']),
  mix_track:obj({track:id,gain:num(0,4),pan:num(-1,1),mute:bool,solo:bool},['track']),
@@ -28,6 +30,16 @@ export const tools=[
  {name:'save_project_copy',description:'Save a named pointer to an existing immutable project revision. Read the current project first and use its exact revision.',inputSchema:obj({name:str,revision}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
  {name:'open_project_copy',description:'Open a named project copy by checking out its immutable revision as a new revision. Ask the user for confirmation before calling this tool because it replaces the current arrangement.',inputSchema:obj({name:str,revision,approved:{const:true}}),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
  {name:'list_assets',description:'List local media by content ID. The human imports files via the Media Pool or npm run studio -- upload FILE. This bridge never reads arbitrary file paths.',inputSchema:obj({}),annotations:{readOnlyHint:true}},
+ {name:'intelligence_status',description:'Read local sample-index coverage, database schema version, instrument count, and active indexing job. This never scans or opens source audio.',inputSchema:obj({}),annotations:{readOnlyHint:true}},
+ {name:'index_sample_library',description:'Start or resume a local, cancelable-by-process sample-library index. Audio and definitions stay on this computer; only relative paths and metadata are stored. The configured root is SAMPLE_CATALOGUE_ROOT or samples/. Use full=true to rehash unchanged files.',inputSchema:obj({full:bool,includeFeatures:bool},[]),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'cancel_sample_index',description:'Stop an active local sample-index job. Completed file rows remain indexed and the next run resumes from unchanged-file fingerprints.',inputSchema:obj({jobId:{type:'string',pattern:'^[0-9a-f-]{36}$'}}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'search_samples',description:'Search the local indexed catalogue by text/tags, optional acoustic reference sample, instrument and musical filters. Results include explainable acoustic and instrument compatibility scores.',inputSchema:obj({query:queryText,referenceSampleId:{type:'string',pattern:'^[a-f0-9]{64}$'},instrument:queryText,role:queryText,family:queryText,category:queryText,license:queryText,tag:queryText,key:queryText,mode:queryText,genre:queryText,scene:queryText,tempoMin:num(0,400),tempoMax:num(0,400),minDuration:num(0,86400),maxDuration:num(0,86400),profileId:queryText,context:queryText,limit:{...num(1,100),type:'integer'},offset:{...num(0,500),type:'integer'}},[]),annotations:{readOnlyHint:true}},
+ {name:'list_production_profiles',description:'List the built-in and user-saved production profiles and their musical settings.',inputSchema:obj({}),annotations:{readOnlyHint:true}},
+ {name:'plan_composition',description:'Create a reproducible editable MIDI composition plan from a scene brief and local ranked sample candidates. No audio is generated or mutated; inspect the returned plan and operations, then explicitly apply operations with apply_edits after reading the current project.',inputSchema:obj({brief:{type:'object',properties:{title:queryText,description:{type:'string',maxLength:2000},duration:time,bpm:num(20,300),key:queryText,scale:queryText,tension:{type:'array',maxItems:32,items:obj({time,level:num(0,1)})},cuePoints:{type:'array',maxItems:128,items:obj({name:str,time})}},required:['duration'],additionalProperties:false},profileId:queryText,seed:{type:'integer',minimum:0,maximum:4294967295},preferences:obj({density:{enum:['more','less','increase','decrease']},intensity:{enum:['more','less','increase','decrease']}},[]),sampleLimit:{...num(0,20),type:'integer'}},['brief']),annotations:{readOnlyHint:true}},
+ {name:'evaluate_composition',description:'Evaluate a plan using caller-supplied local render measurements and optional human feedback. Reports objective heuristic findings only; it cannot certify subjective listening quality.',inputSchema:obj({plan:freeObject,measurements:obj({peakDbfs:num(-120,24),silenceRatio:num(0,1),detectedBpm:num(0,400),integratedLufs:num(-120,24),durationSeconds:num(0,86400)},[]),feedback:queryText,iteration:{...num(0,100),type:'integer'}},['plan','measurements']),annotations:{readOnlyHint:true}},
+ {name:'record_sample_feedback',description:'Record an explicit local like/use/dislike rating for one indexed sample in a named production context. This updates preference rankings without training a model.',inputSchema:obj({profileId:queryText,sampleId:{type:'string',pattern:'^[a-f0-9]{64}$'},context:queryText,action:{enum:['like','use','dislike','skip']},score:num(-1,1),details:freeObject},['action','score']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'adjust_production_preferences',description:'Apply explicit bounded preference feedback to a local production profile. Supported changes are more/less density and intensity; this changes future plans only.',inputSchema:obj({profileId:queryText,density:{enum:['more','less','increase','decrease']},intensity:{enum:['more','less','increase','decrease']}},['profileId']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+ {name:'search_musical_knowledge',description:'Retrieve indexed musical facts and notes by subject, kind, predicate or text.',inputSchema:obj({query:queryText,kind:queryText,subject:queryText,predicate:queryText,limit:{...num(1,100),type:'integer'}},[]),annotations:{readOnlyHint:true}},
  {name:'export_project',description:'Render the exact supplied revision using the studio audio engine. Saves a new file under the local exports folder; never overwrites an export. Requires local Google Chrome, and FFmpeg for MP3 or MP4.',inputSchema:obj({revision,format:{enum:['wav','mp3','stems','mp4','bundle']},range:{enum:['full','loop']},soundtrack:{enum:['music','source','combined']}},['revision','format']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
  {name:'apply_edits',description:'Apply 1–512 operations atomically to the exact supplied revision. Committed changes appear in the browser and in Activity. On conflict, read the current project and ask or replan; do not blindly retry. Removals are non-destructive to source media; get user approval before removing clips or notes.',inputSchema:obj({revision,label:str,operations:{type:'array',minItems:1,maxItems:512,items:{oneOf:Object.entries(spec).map(([op,s])=>obj({op:{const:op},...s.properties},['op',...s.required]))}},allowRemoval:bool},['revision','label','operations']),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
 ];
@@ -38,8 +50,8 @@ function validate(value,s,path){
  if(s.oneOf){const match=s.oneOf.find(x=>x.properties.op.const===value?.op);if(!match)fail();validate(value,match,path);}
  if(s.type==='object'){
   if(!value||typeof value!=='object'||Array.isArray(value))fail();
-  for(const key of s.required)if(!Object.hasOwn(value,key))throw Error(`Missing ${path}.${key}`);
-  for(const key of Object.keys(value)){if(!Object.hasOwn(s.properties,key))fail();validate(value[key],s.properties[key],`${path}.${key}`);}
+  for(const key of (s.required??[]))if(!Object.hasOwn(value,key))throw Error(`Missing ${path}.${key}`);
+  for(const key of Object.keys(value)){if(!Object.hasOwn(s.properties??{},key)){if(s.additionalProperties===true)continue;fail();}validate(value[key],s.properties[key],`${path}.${key}`);}
  }
  if(s.type==='array'){if(!Array.isArray(value)||value.length<s.minItems||value.length>s.maxItems)fail();value.forEach((item,i)=>validate(item,s.items,`${path}[${i}]`));}
  if(s.type==='boolean'&&typeof value!=='boolean')fail();
@@ -78,6 +90,33 @@ export async function runTool(name,args={},actor='model'){
  async function request(path,opts={}){
   let response;try{response=await fetch(`http://127.0.0.1:${port}/api/${path}`,{...opts,redirect:'error',signal:AbortSignal.timeout(15_000)});}catch{throw Error('Cannot reach CineScore Studio. Start it with npm start and check PORT.');}
   const data=await response.json();if(!response.ok)throw Error(response.status===409?`Revision conflict (current r${data.revision}). Read the project before retrying.`:data.error??`Studio returned ${response.status}`);return data;
+ }
+ async function authenticatedPost(path,body){
+  const {token}=await request('session');
+  return request(path,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ }
+ if(name==='intelligence_status')return request('intelligence/status');
+ if(name==='list_production_profiles')return request('intelligence/profiles');
+ if(name==='index_sample_library')return authenticatedPost('intelligence/index',args);
+ if(name==='cancel_sample_index')return authenticatedPost(`intelligence/jobs/${args.jobId}/cancel`,{});
+ if(name==='search_samples'){
+  const params=new URLSearchParams();
+  const fields={query:'q',referenceSampleId:'referenceSampleId',instrument:'instrument',role:'role',family:'family',category:'category',license:'license',tag:'tag',key:'key',mode:'mode',genre:'genre',scene:'scene',tempoMin:'tempoMin',tempoMax:'tempoMax',minDuration:'minDuration',maxDuration:'maxDuration',profileId:'profileId',context:'context',limit:'limit',offset:'offset'};
+  for(const [key,param] of Object.entries(fields))if(args[key]!==undefined)params.set(param,String(args[key]));
+  const suffix=params.size?`?${params}`:'';
+  return request(`intelligence/search${suffix}`);
+ }
+ if(name==='plan_composition')return authenticatedPost('intelligence/plan',args);
+ if(name==='evaluate_composition')return authenticatedPost('intelligence/evaluate',args);
+ if(name==='record_sample_feedback')return authenticatedPost('intelligence/feedback',args);
+ if(name==='adjust_production_preferences'){
+  const {profileId,...feedback}=args;
+  return authenticatedPost('intelligence/preferences',{profileId,feedback});
+ }
+ if(name==='search_musical_knowledge'){
+  const params=new URLSearchParams();
+  for(const [key,value] of Object.entries({q:args.query,kind:args.kind,subject:args.subject,predicate:args.predicate,limit:args.limit}))if(value!==undefined)params.set(key,String(value));
+  return request(`intelligence/knowledge${params.size?`?${params}`:''}`);
  }
  if(name==='get_project')return request('project');
  if(name==='list_project_shelf')return request('shelf');

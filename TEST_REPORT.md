@@ -1,5 +1,16 @@
 # Test report
 
+## AI-native intelligence checkpoint (`codex/ai-native-studio`)
+
+- `npm run test:unit`: **50 passed**. This includes deterministic feature extraction, incremental and cancellable sample indexing, safe SFZ metadata linking, indexed SQLite retrieval, musical profiles and preference learning, instrument compatibility, MIDI composition planning, MCP tool contracts, and existing studio regressions.
+- Focused intelligence suite (`node --test tests/intelligence-*.test.mjs`): **35 passed**.
+- Synthetic API acceptance (`node scripts/qa.mjs tests/intelligence-api.spec.mjs`): **1 passed**. It creates a tiny WAV/SFZ fixture, indexes and searches it, plans and applies editable MIDI, and records feedback through the authenticated localhost API.
+- Syntax checks and `git diff --check` passed.
+- The full browser suite is not verified in this cloud runtime: its configured Chrome executable is unavailable. Existing local-machine measurements below predate this cloud checkpoint and were not repeated here.
+- No real sample library was available in this checkout or analyzed. Search ranks explicit metadata/tags and deterministic acoustic features; it does not claim pretrained embeddings or artist-model training. SFZ definitions are catalogued as metadata and are not represented as playable instruments.
+
+Run the local pipeline with `SAMPLE_CATALOGUE_ROOT=/path/to/samples CINESCORE_INTELLIGENCE_DB=.runtime/intelligence.sqlite npm run intelligence -- index`.
+
 ## Audio-engine checkpoint (`4bfcefd`)
 
 - `npm run test:unit`: 14 passed, including actual OfflineAudioContext low-pass DSP response, short mixer ramps, scheduled note-edge behavior, and stale decode repair.

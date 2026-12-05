@@ -183,6 +183,7 @@ export function extractAudioFeatures(input, { frameSize = 512, hopSize = 256, ma
     durationSeconds: wav.frameCount / wav.sampleRate,
     rms: Number.isFinite(rms) ? rms : 0,
     peak: Number.isFinite(peak) ? peak : 0,
+    silenceRatio: envelope.length ? envelope.filter(value => value <= 0.001).length / envelope.length : (rms <= 0.001 ? 1 : 0),
     zeroCrossingRate: wav.frameCount > 1 ? zc / (wav.frameCount - 1) : 0,
     spectralCentroidHz: Number.isFinite(centroidHz) ? centroidHz : 0,
     spectralRolloff85Hz: Number.isFinite(rolloffHz) ? rolloffHz : 0,
