@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Engine } from '../public/engine.js';
+import { Engine, selectSampleZone } from '../public/engine.js';
+
+test('sample maps select pitch, velocity and articulation layers deterministically', () => {
+  const zones = [
+    { pitch: 60, lowPitch: 48, highPitch: 72, velocityLow: 0, velocityHigh: .55, articulation: 'soft', asset: 'soft' },
+    { pitch: 60, lowPitch: 48, highPitch: 72, velocityLow: .55, velocityHigh: 1, articulation: 'soft', asset: 'loud' },
+    { pitch: 67, lowPitch: 64, highPitch: 84, velocityLow: 0, velocityHigh: 1, articulation: 'staccato', asset: 'pluck' },
+  ];
+  const track = { sampleMap: zones };
+  assert.equal(selectSampleZone(track, { pitch: 60, velocity: .3, articulation: 'soft' }).asset, 'soft');
+  assert.equal(selectSampleZone(track, { pitch: 60, velocity: .8, articulation: 'soft' }).asset, 'loud');
+  assert.equal(selectSampleZone(track, { pitch: 67, velocity: .8, articulation: 'staccato' }).asset, 'pluck');
+  assert.equal(selectSampleZone(track, { pitch: 61, velocity: .8 }).asset, 'loud');
+});
 
 class Param {
   constructor(value = 1) { this.value = value; this.events = []; }

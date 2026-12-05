@@ -3,13 +3,34 @@ import { createPictureProxyStore } from './picture-proxy.mjs';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants, createReadStream, mkdirSync, readFileSync } from 'node:fs';
-import { link, lstat, mkdtemp, open, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createSampleCatalogue } from './sample-catalogue.mjs';
+import { createIntelligenceService } from './scripts/intelligence/service.mjs';
+import { planMidiImport } from './scripts/intelligence/midi-import.mjs';
+import { loadCompositionProvider } from './scripts/ai-provider.mjs';
+import { loadCompositionEngineModules, publicCompositionEngines } from './scripts/composition-engines.mjs';
+import { createTaskRunner } from './scripts/task-runner.mjs';
+import { compositionCueId, createCompositionPlan, PRODUCTION_PROFILES } from './scripts/intelligence/music-director.mjs';
+import { analyzeVideo, analyzeExtractedAudio } from './scripts/intelligence/video-analysis.mjs';
+import { createFilmCueSheet } from './scripts/intelligence/film-cue-sheet.mjs';
+import { filmPlanDiffOperations, reviseFilmComposition } from './scripts/intelligence/film-revision.mjs';
+import { recommendTrackSampleMappings } from './scripts/intelligence/track-sample-mapping.mjs';
+import { createFilmTaskRunner } from './scripts/film-task-runner.mjs';
+import { createChatStore } from './scripts/chat-store.mjs';
+import { createVisionProvider } from './scripts/vision-provider.mjs';
+import { renderPlanPreview } from './scripts/music-preview-renderer.mjs';
+import { createFilmProductionPipeline } from './scripts/intelligence/film-production-pipeline.mjs';
+import { analyzeReferenceAudio } from './scripts/intelligence/reference-audio.mjs';
+import { loadFilmRenderer } from './scripts/film-renderer.mjs';
+import { createZip } from './scripts/zip-store.mjs';
+import { writeMidi } from './public/formats.js';
+import { runTool } from './scripts/control.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDir = resolve(root, 'public');
@@ -79,11 +100,187 @@ const getActivity = db.prepare('SELECT revision, label, actor, time FROM activit
 const getAsset = db.prepare('SELECT id, name, size, type FROM assets WHERE id = ?');
 const getAssets = db.prepare('SELECT id, name, size, type FROM assets ORDER BY rowid');
 const insertAsset = db.prepare('INSERT OR IGNORE INTO assets (id, name, size, type) VALUES (?, ?, ?, ?)');
+const chatStore = createChatStore(db);
 const sampleCatalogue = createSampleCatalogue({
   root: process.env.SAMPLE_CATALOGUE_ROOT ?? resolve(root, 'samples'),
   assetDir,
   registerAsset: asset => { insertAsset.run(asset.id, asset.name, asset.size, asset.type); return getAsset.get(asset.id); },
 });
+const intelligence = createIntelligenceService({ root: process.env.SAMPLE_CATALOGUE_ROOT ?? resolve(root, 'samples') });
+let compositionProvider;
+try { compositionProvider = await loadCompositionProvider(); }
+catch (error) {
+  console.error(`Configured CineScore provider could not be loaded (${error?.name ?? 'Error'}).`);
+  compositionProvider = { id:'unavailable', configured:false, generateNotes:async () => null };
+}
+let localCompositionEngines = new Map();
+try { localCompositionEngines = await loadCompositionEngineModules(); }
+catch (error) { console.error(`Configured local composition engines could not be loaded (${error?.name ?? 'Error'}).`); }
+let filmRenderer=null;
+try{filmRenderer=await loadFilmRenderer({cwd:root,assetDirectory:assetDir});}
+catch(error){console.error(`Configured local film renderer could not be loaded (${error?.name??'Error'}).`);}
+let visionProvider;
+try { visionProvider = createVisionProvider(); }
+catch (error) {
+  console.error(`Configured vision provider could not be loaded (${error?.name ?? 'Error'}).`);
+  visionProvider = createVisionProvider({provider:undefined,endpoint:undefined,model:undefined,apiKey:undefined});
+}
+function filmProviders({ allowExternalProcessing = false } = {}) {
+  const providers = {
+    'deterministic-cpu': {
+      name: 'CineScore planner', capabilities: ['compose'],
+      compose: ({ brief, profileId, profile, seed, sampleLimit, signal, onProgress }) => createCompositionPlan(brief, {
+        profileId, profile, seed, sampleLimit, signal,
+        sampleSearch: async ({ query, limit }) => intelligence.search({ text:query, profileId, context:'composition', limit }),
+      }),
+    },
+  };
+  for (const [id, engine] of localCompositionEngines) if (engine?.configured) providers[id] = engine;
+  if (allowExternalProcessing && compositionProvider.configured) providers['zcode-ai'] = compositionProvider;
+  return providers;
+}
+function createFilmPipeline(options) {
+  return createFilmProductionPipeline({
+    providers:filmProviders(options),
+    renderers:filmRenderer?{'local-production':filmRenderer}:{},
+    defaultRendererId:filmRenderer?'local-production':null,
+    sampleResolver:async(plan,{onProgress}={})=>resolveSampleZones(plan,{onProgress}),
+  });
+}
+async function renderFilmPlan(plan,outputPath,{signal,onProgress}={}){
+  if(!filmRenderer)return renderPlanPreview(plan,outputPath,{signal});
+  const rendered=await filmRenderer.render(plan,{signal,onProgress});
+  await writeFile(outputPath,rendered.audio,{mode:0o600});
+  return {sizeBytes:rendered.audio.byteLength,durationSeconds:rendered.durationSeconds??plan.brief.duration,sampleRate:rendered.sampleRate??null,rms:rendered.rms??null,peak:rendered.peak??null,renderer:rendered.renderer,limitations:rendered.limitations??[]};
+}
+const filmTaskRunner = createFilmTaskRunner({
+  db,
+  analyze: async (request, { signal, onProgress }) => {
+    if(request.revisionOf){
+      const original=filmTaskRunner.get(request.revisionOf);
+      if(!original||original.conversationId!==request.conversationId||original.status!=='completed'||!original.result?.composition?.plan)throw new Error('The earlier score revision is no longer available.');
+      const source=original.result,edited=reviseFilmComposition(source.composition.plan,request.text,{cues:source.cueSheet.cues,seed:request.seed??1});
+      const operations=source.artifact.versionLabel==='Applied score'?filmPlanDiffOperations(source.composition.plan,edited.plan):intelligence.planToOperations(edited.plan,{name:edited.plan.brief.title});
+      includePicture(operations,source.video);
+      const sampleMappings=trackSampleRecommendations(edited.plan);
+      const directory=resolve(process.env.CINESCORE_MEDIA_WORKSPACE??resolve(tmpdir(),'cinescore-media'),request.taskId);
+      await mkdir(directory,{recursive:true,mode:0o700});
+      const preview=await renderFilmPlan(edited.plan,resolve(directory,'score-preview.wav'),{signal});
+      const midi=Buffer.from(writeMidi(edited.plan.tracks.flatMap(track=>track.notes),edited.plan.brief.bpm));
+      await writeFile(resolve(directory,'score.mid'),midi,{mode:0o600});
+      const revisionNumber=(source.revisionNumber??1)+1,previousVersion={label:source.artifact.versionLabel??`Score ${revisionNumber-1}`,revision:source.artifact.revision,audioUrl:source.artifact.audioUrl,rms:source.preview?.rms};
+      const artifact={...source.artifact,revision:request.baseRevision,taskId:request.taskId,taskKind:'film',versionLabel:`Score ${revisionNumber}`,loudnessRms:preview.rms,sampleMappings,alternatives:[previousVersion,{label:`Score ${revisionNumber}`,revision:request.baseRevision,audioUrl:`/api/film/tasks/${encodeURIComponent(request.taskId)}/preview.wav`,rms:preview.rms}],exports:[{label:'Download preview WAV',format:'wav',filename:'score-preview.wav',url:`/api/film/tasks/${encodeURIComponent(request.taskId)}/preview.wav?download=1`},{label:'Download MP3',format:'mp3',filename:'score.mp3',method:'film-task-export'},{label:'Download scored video',format:'mp4',filename:'scored-video.mp4',method:'film-task-export'},{label:'Download stems ZIP',format:'stems',filename:'stems.zip',method:'film-task-export'},{label:'Download editable MIDI',format:'midi',filename:'score.mid',url:`/api/film/tasks/${encodeURIComponent(request.taskId)}/score.mid`}]};
+      return {...source,revisionNumber,baseRevision:request.baseRevision,composition:{plan:edited.plan,operations},changeSet:edited.changeSet,sampleMappings,
+        preview:{sizeBytes:preview.sizeBytes,durationSeconds:preview.durationSeconds,sampleRate:preview.sampleRate,rms:preview.rms,peak:preview.peak,renderer:preview.renderer,limitations:preview.limitations},artifact,
+        message:{role:'assistant',text:'I made a targeted revision from your existing score. Review the visual change list, audition the versions, then apply this revision to Studio.',changeSet:edited.changeSet,sampleMappings,artifact,cueSheet:source.cueSheet}};
+    }
+    const source = getAsset.get(request.assetId);
+    if (!source || !source.type.startsWith('video/')) throw new Error('Choose a registered video asset before scoring a scene.');
+    const sourcePath = resolve(assetDir, source.id);
+    const video = await analyzeVideo({
+      inputPath:sourcePath,
+      workspace:process.env.CINESCORE_MEDIA_WORKSPACE ?? resolve(tmpdir(), 'cinescore-media'),
+      jobId:request.taskId,
+      maxInputBytes:assetLimit,
+      maxDurationSeconds:Number(process.env.CINESCORE_MAX_VIDEO_SECONDS ?? 600),
+      maxFrames:48, frameIntervalSeconds:8, maxDimension:768,
+      ffmpegPath:process.env.FFMPEG_PATH ?? 'ffmpeg', ffprobePath:process.env.FFPROBE_PATH ?? 'ffprobe',
+      signal,
+      onProgress: event => onProgress({ phase:`video-${event.stage}`, completed:event.total ? event.completed / event.total : 0, ...event }),
+    });
+    const audioAnalysis=video.extractedAudio?await analyzeExtractedAudio({inputPath:video.extractedAudio.path,ffmpegPath:process.env.FFMPEG_PATH??'ffmpeg',signal}):null;
+    let visual = { status:'unavailable', observations:[], limitations:['Vision provider is not configured; no visual understanding was performed.'] };
+    if (visionProvider.configured && (!visionProvider.remote || request.allowExternalProcessing === true)) {
+      const rankedFrames = [...video.frames].sort((a,b)=>framePriority(a.reason)-framePriority(b.reason) || a.timestampSeconds-b.timestampSeconds).slice(0,24).sort((a,b)=>a.timestampSeconds-b.timestampSeconds);
+      const frames=[]; let totalBytes=0;
+      for (const frame of rankedFrames) {
+        if (frame.sizeBytes > 1_500_000 || totalBytes + frame.sizeBytes > 12_000_000) continue;
+        const bytes=await readFile(frame.path); totalBytes+=bytes.length;
+        frames.push({timestampSeconds:frame.timestampSeconds,dataUrl:`data:image/jpeg;base64,${bytes.toString('base64')}`});
+      }
+      if (frames.length) {
+        await onProgress({phase:'understanding-visuals',completed:.55,message:'Interpreting sampled frames with the configured vision provider.'});
+        const result=await visionProvider.analyzeFrames(frames,{authorizedExternalMedia:request.allowExternalProcessing===true,prompt:'Describe visible scene content and timestamped actions for film scoring. Return concise grounded observations.',signal});
+        visual={status:'available',provider:result.provider,model:result.model,groundedFrameCount:result.groundedFrameCount,observations:result.observations,limitations:result.limitations};
+      }
+    } else if (visionProvider.configured && visionProvider.remote && request.allowExternalProcessing !== true) {
+      visual={status:'authorization-required',observations:[],limitations:['The configured vision provider is remote. No video frames were sent because external media analysis was not authorized.']};
+    }
+    const cueSheet=createFilmCueSheet({durationSeconds:video.metadata.durationSeconds,scenes:video.scenes,observations:visual.observations,visionStatus:visual.status==='available'?'available':'unavailable'});
+    await onProgress({phase:'building-score-plan',completed:.72,message:'Building an editable score plan from the brief and available timestamp evidence.'});
+    const duration=video.metadata.durationSeconds;
+    const cuePoints=cueSheet.cues.map(cue=>({name:cue.title,time:cue.timeSeconds})).filter((cue,index,all)=>all.findIndex(item=>item.time===cue.time)===index).slice(0,128);
+    const observationsText=visual.observations.map(item=>`${item.timestampSeconds.toFixed(2)}s: ${item.scene}; ${(item.actions??[]).join(', ')}; ${item.emotion}`).join('\n');
+    const referenceAudioAnalysis=[];
+    const referenceIds=Array.isArray(request.referenceAudioIds)?request.referenceAudioIds.slice(0,2):[];
+    for(const [index,id] of referenceIds.entries()){
+      const reference=getAsset.get(id);
+      if(!reference?.type.startsWith('audio/')){referenceAudioAnalysis.push({assetId:id,status:'unavailable',limitations:['This attachment is not a registered audio asset.']});continue;}
+      try{
+        await onProgress({phase:'analyzing-reference-audio',completed:.58+index*.02,message:`Analyzing reference audio ${index+1} of ${referenceIds.length} locally.`});
+        const analysis=await analyzeReferenceAudio({inputPath:resolve(assetDir,reference.id),workspace:process.env.CINESCORE_MEDIA_WORKSPACE??resolve(tmpdir(),'cinescore-media'),signal,maxDurationSeconds:180,maxInputBytes:assetLimit});
+        referenceAudioAnalysis.push({assetId:id,name:reference.name,status:'analyzed',analysis});
+      }catch(error){referenceAudioAnalysis.push({assetId:id,name:reference.name,status:'unavailable',limitations:[String(error?.message??'Audio analysis failed').slice(0,240)]});}
+    }
+    if((request.referenceAudioIds?.length??0)>referenceIds.length)referenceAudioAnalysis.push({status:'skipped',limitations:[`Only the first ${referenceIds.length} reference tracks are analyzed per task to bound local CPU and memory use.`]});
+    const referenceNotes=referenceAudioAnalysis.filter(item=>item.status==='analyzed').map((item,index)=>{
+      const analysis=item.analysis;
+      return `Reference ${index+1} acoustic evidence (do not reproduce its melody or recording): estimated tempo ${analysis.rhythm.estimatedTempoBpm??'unknown'} BPM; low-frequency energy ratio ${analysis.bass.lowBandEnergyRatio}; broad timbre ${analysis.timbre.broadCharacter}; energy RMS ${analysis.energy.overallRms}. Instrumentation, groove, melody and structure were not semantically identified.`;
+    });
+    const brief={title:request.text.trim().slice(0,120)||'Film scene score',description:[request.text,observationsText&&`Grounded visual observations:\n${observationsText}`,referenceNotes.length&&referenceNotes.join('\n'),visual.status!=='available'&&'Visual story meaning is not available; use only the user brief and measured cut timestamps.'].filter(Boolean).join('\n\n').slice(0,2000),duration,bpm:request.bpm??100,key:request.key??'D',scale:'phrygian',cuePoints};
+    const pipeline=createFilmPipeline({allowExternalProcessing:request.allowExternalProcessing===true});
+    const selectedProvider=request.composer??process.env.CINESCORE_FILM_COMPOSER??'deterministic-cpu';
+    await onProgress({phase:'composing',completed:.76,message:`Composing with ${selectedProvider}.`});
+    const generated=await pipeline.compose({brief,providerId:selectedProvider,profileId:'cinematic-reveal',profile:PRODUCTION_PROFILES['cinematic-reveal'],seed:request.seed??1,sampleLimit:8,signal,onProgress:progress=>onProgress({phase:progress.stage??'composing',completed:progress.progress??.78,message:progress.message})});
+    const plan=generated.plan;
+    const operations=intelligence.planToOperations(plan,{name:brief.title});
+    operations.unshift({op:'set_picture',asset:source.id,start:0,duration:video.metadata.durationSeconds});
+    const sampleMappings=trackSampleRecommendations(plan);
+    const previewPath=resolve(video.jobDirectory,'score-preview.wav');
+    let preview;
+    if(generated.render){
+      await writeFile(previewPath,generated.render.audio,{mode:0o600});
+      preview={sizeBytes:generated.render.audio.byteLength,durationSeconds:generated.render.durationSeconds??plan.brief.duration,sampleRate:generated.render.sampleRate??null,rms:generated.render.rms??null,peak:generated.render.peak??null,renderer:generated.render.rendererName??generated.render.rendererId,limitations:generated.render.limitations??[]};
+    }else preview=await renderPlanPreview(plan,previewPath,{signal});
+    const midiNotes=plan.tracks.flatMap(track=>track.notes);
+    const midiBytes=Buffer.from(writeMidi(midiNotes,plan.brief.bpm));
+    await writeFile(resolve(video.jobDirectory,'score.mid'),midiBytes,{mode:0o600});
+    const videoLimitations=visual.status==='available'?video.limitations.filter(item=>!item.startsWith('Representative frames and extracted audio have not been interpreted')):video.limitations;
+    const cleanVideo={sourceAssetId:source.id,metadata:video.metadata,scenes:video.scenes,frames:video.frames.map(({timestampSeconds,reason,sizeBytes})=>({timestampSeconds,reason,sizeBytes})),analysis:video.analysis,audioAnalysis,limitations:[...videoLimitations,...visual.limitations,...(audioAnalysis?.limitations??[])]};
+    return {video:cleanVideo,visual,referenceAudioAnalysis,cueSheet,composition:{plan,operations,provider:generated.providerId},projectId:request.projectId,baseRevision:request.baseRevision,
+      preview:{sizeBytes:preview.sizeBytes,durationSeconds:preview.durationSeconds,sampleRate:preview.sampleRate,rms:preview.rms,peak:preview.peak,renderer:preview.renderer,limitations:preview.limitations},
+      revisionNumber:1,sampleMappings,artifact:{title:brief.title,duration,videoUrl:`/api/assets/${encodeURIComponent(source.id)}`,audioUrl:`/api/film/tasks/${encodeURIComponent(request.taskId)}/preview.wav`,projectId:request.projectId,revision:request.baseRevision,taskId:request.taskId,taskKind:'film',versionLabel:'Score 1',loudnessRms:preview.rms,sampleMappings,exports:[{label:'Download preview WAV',format:'wav',filename:`${brief.title}.wav`,url:`/api/film/tasks/${encodeURIComponent(request.taskId)}/preview.wav?download=1`},{label:'Download MP3',format:'mp3',filename:`${brief.title}.mp3`,method:'film-task-export'},{label:'Download scored video',format:'mp4',filename:`${brief.title}-scored.mp4`,method:'film-task-export'},{label:'Download stems ZIP',format:'stems',filename:`${brief.title}-stems.zip`,method:'film-task-export'},{label:'Download editable MIDI',format:'midi',filename:`${brief.title}.mid`,url:`/api/film/tasks/${encodeURIComponent(request.taskId)}/score.mid`} ]},
+      message:{role:'assistant',text:visual.status==='available'?'I analyzed the sampled frames and prepared a timestamped, editable score plan. Review the cues before applying it.':visual.status==='authorization-required'?'I detected the scene boundaries and prepared a draft score from your brief. Visual understanding is waiting for your media-sharing choice.':'I detected the scene boundaries and prepared a draft score from your brief. No visual understanding was performed because no vision provider is configured.',sampleMappings,cueSheet:{cues:cueSheet.cues.map(cue=>({id:cue.id,start:cue.timeSeconds,timeSeconds:cue.timeSeconds,label:cue.title,title:cue.title,source:cue.source,treatment:cue.musicalIntent?.suggestion??'Review this timestamp and choose a musical treatment.'}))}}};
+  },
+});
+filmTaskRunner.recover();
+const taskRunner = createTaskRunner({
+  db,
+  getRevision: () => snapshot().revision,
+  generate: async (request, { signal, onProgress }) => {
+    const engine = request.provider === 'zcode-ai' ? compositionProvider : localCompositionEngines.get(request.provider);
+    if (request.provider !== 'deterministic-cpu' && !engine?.configured) throw new Error(`Composition engine ${request.provider} is not configured`);
+    onProgress({ phase:'retrieving-local-context', completed:0.15 });
+    const profileId = request.profileId ?? 'cinematic-reveal';
+    const profile = intelligence.store.getProfile(profileId)?.settings ?? PRODUCTION_PROFILES[profileId];
+    if (!profile) throw new TypeError(`Unknown production profile: ${profileId}`);
+    const plan = await createCompositionPlan(request.brief, {
+      profileId, profile, seed:request.seed ?? 1, sampleLimit:request.sampleLimit ?? 8,
+      sampleSearch: async ({ query, limit }) => intelligence.search({ text:query, profileId, context:'composition', limit }),
+      symbolicProvider: engine?.configured
+        ? input => engine.generateNotes(input, { signal, onProgress })
+        : undefined,
+    });
+    if (signal.aborted) throw signal.reason;
+    onProgress({ phase:'proposal-ready', completed:0.9 });
+    const operations = intelligence.planToOperations(plan, { name:request.brief.title });
+    return { plan, operations, summary:{ trackCount:plan.tracks.length, noteCount:plan.tracks.reduce((n, track) => n + track.notes.length, 0), sampleCount:plan.samples.length } };
+  },
+  apply: async (proposal, revision) => runTool('apply_edits', {
+    revision, label:`Apply supervised AI composition: ${proposal.plan.brief.title}`.slice(0, 256), operations:proposal.operations,
+  }, 'ai-task'),
+});
+taskRunner.recover();
 const updateProject = db.prepare('UPDATE project SET revision = ?, json = ? WHERE singleton = 1');
 const addActivity = db.prepare('INSERT INTO activity VALUES (?, ?, ?, ?)');
 const addRevision = db.prepare('INSERT INTO project_history VALUES (?, ?, ?, ?, ?)');
@@ -223,14 +420,24 @@ function validateProject(project) {
       check(['sine', 'triangle', 'square', 'sawtooth', 'sample'].includes(track.instrument), `${path}.instrument`);
       if (track.instrument==='sample') {
         check(Array.isArray(track.sampleMap)&&track.sampleMap.length>0&&track.sampleMap.length<=128,`${path}.sampleMap`);
-        const roots=new Set();
-        for(const zone of track.sampleMap){check(record(zone)&&Number.isInteger(zone.pitch)&&number(zone.pitch,0,127)&&!roots.has(zone.pitch),`${path}.sampleMap pitch`);roots.add(zone.pitch);reference(zone.asset,`${path}.sampleMap asset`);check(getAsset.get(zone.asset)?.type.startsWith('audio/'),`${path}.sampleMap audio`);}
+        const zones=new Set();
+        for(const zone of track.sampleMap){
+          check(record(zone)&&Number.isInteger(zone.pitch)&&number(zone.pitch,0,127),`${path}.sampleMap pitch`);
+          const lowPitch=zone.lowPitch??0, highPitch=zone.highPitch??127, velocityLow=zone.velocityLow??0, velocityHigh=zone.velocityHigh??1;
+          check(Number.isInteger(lowPitch)&&number(lowPitch,0,127)&&Number.isInteger(highPitch)&&number(highPitch,lowPitch,127),`${path}.sampleMap key range`);
+          check(number(velocityLow,0,1)&&number(velocityHigh,velocityLow,1)&&velocityLow<velocityHigh,`${path}.sampleMap velocity range`);
+          check(zone.articulation===undefined||name(zone.articulation),`${path}.sampleMap articulation`);
+          const key=[zone.pitch,lowPitch,highPitch,velocityLow,velocityHigh,zone.articulation??''].join(':');
+          check(!zones.has(key),`${path}.sampleMap duplicate zone`);zones.add(key);
+          reference(zone.asset,`${path}.sampleMap asset`);check(getAsset.get(zone.asset)?.type.startsWith('audio/'),`${path}.sampleMap audio`);
+        }
       }
       check(Array.isArray(track.notes) && (notes+=track.notes.length)<=60000,'note count');
       collection(track.notes, `${path}.notes`, (note, notePath) => {
         check(Number.isInteger(note.pitch) && number(note.pitch, 0, 127), `${notePath}.pitch`);
         check(timedRange(note.start,note.duration), `${notePath}.timing`);
         check(number(note.velocity, 0, 1), `${notePath}.velocity`);
+        if(note.articulation!==undefined)check(name(note.articulation),`${notePath}.articulation`);
       });
     }
   });
@@ -508,7 +715,7 @@ function renderDelivery(options, score, output, directory, signal) {
   return new Promise((done, fail) => {
     const analysis = options.format==='loudness';
     const args=analysis?['-hide_banner','-nostdin','-max_alloc','134217728','-filter_threads','2','-protocol_whitelist','file','-f','wav','-i',score,'-af','ebur128=peak=true','-f','null','-']:deliveryArgs(options,score,output);
-    const child = spawn('ffmpeg', args, {
+    const child = spawn(process.env.FFMPEG_PATH ?? 'ffmpeg', args, {
       cwd: directory, stdio: ['ignore', 'ignore', 'pipe'],
     });
     let stderr = '';
@@ -580,6 +787,40 @@ async function deliver(req, res) {
     res.removeListener('close', cancel);
     if (directory) await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function deliverFilmTask(req,res,task,format,mode='music') {
+  if(!['mp3','mp4','stems'].includes(format)||!['music','combined'].includes(mode)||format==='stems'&&mode!=='music')throw new HttpError(400,'Choose MP3, MP4, or music-only stems.');
+  const sourceId=task.request?.assetId,source=sourceId?getAsset.get(sourceId):null;
+  if(format==='mp4'&&(!source||!source.type.startsWith('video/')))throw new HttpError(422,'This score has no registered source video.');
+  if(format==='mp4'&&mode==='combined'&&!task.result.video.metadata.audioStreams?.length)throw new HttpError(422,'The source video has no audio stream to combine.');
+  if(activeDeliveries>=deliverySlots)throw new HttpError(503,'Delivery is busy. Try again shortly.');
+  activeDeliveries+=1;const controller=new AbortController(),cancel=()=>controller.abort();res.once('close',cancel);let directory;
+  try{
+    directory=await mkdtemp(resolve(runtimeDir,'.film-delivery-'));
+    const score=resolve(process.env.CINESCORE_MEDIA_WORKSPACE??resolve(tmpdir(),'cinescore-media'),task.id,'score-preview.wav');
+    const scoreInfo=await stat(score).catch(()=>null);if(!scoreInfo?.isFile()||scoreInfo.size>assetLimit)throw new HttpError(404,'Score preview not found.');
+    if(format==='stems'){
+      const plan=task.result.composition?.plan;if(!plan?.tracks?.length||plan.tracks.length>64)throw new HttpError(422,'This score has no bounded editable tracks for stem rendering.');
+      const entries=[{name:'README.txt',data:Buffer.from(`CineScore stems for ${task.result.artifact.title}\nEach track is a separate WAV rendered from the editable symbolic arrangement. Renderer: ${filmRenderer?.name??'CPU oscillator fallback'}.\nA synthetic preview or local renderer output is not a claim of subjective mix quality.\n`)}];let total=entries[0].data.length;
+      for(const [index,track] of plan.tracks.entries()){
+        controller.signal.throwIfAborted();
+        const path=resolve(directory,`stem-${index+1}.wav`),single={...structuredClone(plan),tracks:[structuredClone(track)]};
+        const rendered=await renderFilmPlan(single,path,{signal:controller.signal});if(rendered.sizeBytes>assetLimit||total+rendered.sizeBytes>assetLimit)throw new HttpError(413,'Rendered stems exceed the 512 MiB delivery limit.');
+        const safeName=String(track.name??`track-${index+1}`).normalize('NFKD').replace(/[^a-z0-9._-]+/gi,'-').replace(/^-+|-+$/g,'').slice(0,72)||`track-${index+1}`;
+        const data=await readFile(path);entries.push({name:`${String(index+1).padStart(2,'0')}-${safeName}.wav`,data});total+=data.length;
+      }
+      const archive=createZip(entries),output=resolve(directory,'stems.zip');await writeFile(output,archive,{mode:0o600});
+      res.setHeader('Content-Disposition',`attachment; filename="${task.result.artifact.title.replace(/[^a-z0-9._-]+/gi,'-').slice(0,80)||'cinescore'}-stems.zip"`);
+      return serveFile(req,res,output,archive.length,'application/zip');
+    }
+    const output=resolve(directory,`score.${format}`),options={format,mode,master:format==='mp3',offset:0,asset:format==='mp4'?resolve(assetDir,source.id):null,assetSize:source?.size};
+    if(options.asset)await(await openAssetFile(options.asset,options.assetSize)).close();
+    try{await renderDelivery(options,score,output,directory,controller.signal);}catch(error){if(format!=='mp4'||!error.transcode)throw error;await rm(output,{force:true});await renderDelivery({...options,transcode:true},score,output,directory,controller.signal);}
+    const {size}=await stat(output);if(!size||size>=assetLimit)throw new HttpError(413,'Rendered delivery exceeds the output size limit.');
+    res.setHeader('Content-Disposition',`attachment; filename="${task.result.artifact.title.replace(/[^a-z0-9._-]+/gi,'-').slice(0,80)||'cinescore'}.${format}"`);
+    return serveFile(req,res,output,size,format==='mp4'?'video/mp4':'audio/mpeg');
+  }finally{activeDeliveries-=1;res.removeListener('close',cancel);if(directory)await rm(directory,{recursive:true,force:true});}
 }
 
 function json(res, status, data) {
@@ -704,6 +945,81 @@ function requireToken(req, res) {
   }
 }
 
+function framePriority(reason = '') {
+  if (reason.includes('after scene boundary')) return 0;
+  if (reason.includes('before scene boundary')) return 1;
+  if (reason.includes('scene representative')) return 2;
+  return 3;
+}
+
+function trackSampleRecommendations(plan) {
+  const candidates=[];
+  for(const track of plan.tracks){
+    const found=intelligence.search({text:`${track.name} ${track.role} ${track.instrument} cinematic`,profileId:'cinematic-reveal',context:'composition',limit:20});
+    candidates.push(...found);
+  }
+  const byId=new Map(candidates.map(candidate=>[candidate.contentId??candidate.id,candidate]));
+  return recommendTrackSampleMappings({tracks:plan.tracks,candidates:[...byId.values()],profile:PRODUCTION_PROFILES['cinematic-reveal']}).map(mapping=>{
+    const track=plan.tracks.find(item=>item.id===mapping.trackId),zones=track?.sampleMap??[];
+    if(!zones.length)return mapping;
+    const selected=new Set(zones.map(zone=>zone.asset));
+    return {...mapping,recommendations:mapping.recommendations.map(item=>selected.has(item.contentId)?{...item,assetId:item.contentId,requiresImport:false,zone:zones.find(zone=>zone.asset===item.contentId)}:item)};
+  });
+}
+
+async function resolveSampleZones(plan,{onProgress=()=>{}}={}){
+  let mapped=0,totalBytes=0;const MAX_AUTO_TRACKS=8,MAX_AUTO_FILE=32*1024*1024,MAX_AUTO_TOTAL=128*1024*1024;
+  for(const track of plan.tracks){
+    if(track.sampleMap?.some(zone=>assetId.test(String(zone.asset))&&getAsset.get(zone.asset)))continue;
+    if(mapped>=MAX_AUTO_TRACKS)break;
+    const mapping=trackSampleRecommendations({tracks:[track]})[0];
+    for(const candidate of mapping?.recommendations??[]){
+      let mappedAsset=candidate.assetId&&getAsset.get(candidate.assetId)?.type.startsWith('audio/')?candidate.assetId:null;
+      if(!mappedAsset&&assetId.test(String(candidate.catalogueId??''))){
+        let indexed;try{indexed=await sampleCatalogue.preview(candidate.catalogueId);}catch{indexed=null;}
+        const size=indexed?.item?.size??0;await indexed?.handle.close().catch(()=>{});
+        if(size>MAX_AUTO_FILE||totalBytes+size>MAX_AUTO_TOTAL)continue;
+        if(size){const imported=await sampleCatalogue.import(candidate.catalogueId).catch(()=>null);if(imported){mappedAsset=imported.id;totalBytes+=size;}}
+      }
+      if(!mappedAsset)continue;
+      const range=candidate.pitchRange,root=candidate.rootPitch,zone={asset:mappedAsset,pitch:root,lowPitch:Math.min(range?.[0]??0,root),highPitch:Math.max(range?.[1]??127,root),velocityLow:0,velocityHigh:1,...(candidate.compatibleArticulations?.[0]?{articulation:candidate.compatibleArticulations[0]}:{})};
+      track.instrument='sample';track.sampleMap=[zone];mapped++;
+      await onProgress({phase:'sample-mapping',mappedTracks:mapped,trackCount:plan.tracks.length});
+      break;
+    }
+  }
+  return plan.tracks.filter(track=>track.sampleMap?.length).map(track=>({trackId:track.id,zones:track.sampleMap}));
+}
+
+function includePicture(operations, video) {
+  if (video?.sourceAssetId && !operations.some(operation => operation.op === 'set_picture')) {
+    operations.unshift({ op:'set_picture', asset:video.sourceAssetId, start:0, ...(Number.isFinite(video.metadata?.durationSeconds) ? { duration:video.metadata.durationSeconds } : {}) });
+  }
+  return operations;
+}
+
+function conversationPayload(id) {
+  const conversation=chatStore.get(id);
+  if (!conversation) throw new HttpError(404,'Conversation not found');
+  const messages=chatStore.messages(id).map(message=>({...message,attachments:message.assetIds.map(assetId=>getAsset.get(assetId)).filter(Boolean).map(asset=>({id:asset.id,name:asset.name,type:asset.type,kind:asset.type.startsWith('video/')?'video':asset.type.startsWith('audio/')?'audio':'midi'}))}));
+  const tasks=[];
+  for (const message of messages) if (message.taskId && !tasks.some(task=>task.id===message.taskId)) {
+    const film=filmTaskRunner.get(message.taskId);
+    if (film) tasks.push({...film,progress:Number(film.progress?.completed??0)*100});
+    else {
+      const task=taskRunner.get(message.taskId);
+      if (task) tasks.push({...task,status:task.status==='review'?'completed':task.status,progress:Number(task.progress?.completed??0)*100,
+        result:task.proposal?{message:{role:'assistant',text:'Your editable composition preview is ready. Apply it when you want to add the exact MIDI plan to Studio.'},artifact:{title:task.proposal.plan?.brief?.title,projectId:conversation.projectId,revision:conversation.revision,taskId:task.id,taskKind:'composition',audioUrl:`/api/ai/tasks/${encodeURIComponent(task.id)}/preview.wav`,versionLabel:'Preview 1',exports:[{label:'Download preview WAV',format:'wav',filename:'cinescore-preview.wav',url:`/api/ai/tasks/${encodeURIComponent(task.id)}/preview.wav?download=1`},{label:'Download editable MIDI',format:'midi',filename:'cinescore.mid',url:`/api/ai/tasks/${encodeURIComponent(task.id)}/score.mid`}]}}:null});
+    }
+  }
+  for (const task of tasks) if (task.status==='completed' && task.result?.message && !messages.some(message=>message.role==='assistant'&&message.taskId===task.id)) {
+    messages.push({...task.result.message,id:`result-${task.id}`,conversationId:id,taskId:task.id,createdAt:task.updatedAt,
+      ...(task.result.artifact?{artifact:task.result.artifact}:{}),...(task.result.cueSheet?{cueSheet:task.result.cueSheet}:{})});
+  }
+  messages.sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)));
+  return {conversation,messages,tasks};
+}
+
 function methodNotAllowed(res, allow) {
   res.setHeader('Allow', allow);
   throw new HttpError(405, 'Method not allowed');
@@ -718,6 +1034,150 @@ async function route(req, res) {
   if (path === '/api/session') {
     if (method !== 'GET') return methodNotAllowed(res, 'GET');
     return json(res, 200, { token });
+  }
+  if (path === '/api/conversations') {
+    if (method === 'GET') return json(res,200,{items:chatStore.list()});
+    if (method !== 'POST') return methodNotAllowed(res,'GET, POST');
+    requireToken(req,res);
+    const input=await readProjectUpdate(req);
+    check(record(input),'conversation request');
+    const state=snapshot();
+    return json(res,201,{conversation:chatStore.create({projectId:state.projectId,revision:state.revision,title:name(input.title)?input.title.trim().slice(0,80):'New conversation'})});
+  }
+  const conversationMatch=/^\/api\/conversations\/([a-f0-9-]{36})(?:\/(messages))?$/.exec(path);
+  if (conversationMatch) {
+    const [,conversationId,action]=conversationMatch;
+    if (!action) {
+      if (method!=='GET') return methodNotAllowed(res,'GET');
+      return json(res,200,conversationPayload(conversationId));
+    }
+    if (method!=='POST') return methodNotAllowed(res,'POST');
+    requireToken(req,res);
+    if (!chatStore.get(conversationId)) throw new HttpError(404,'Conversation not found');
+    const input=await readProjectUpdate(req);
+    check(record(input)&&string(input.text??'',8000),'chat message');
+    check(input.assetIds===undefined||(Array.isArray(input.assetIds)&&input.assetIds.length<=8),'message attachments');
+    check(input.allowExternalProcessing===undefined||bool(input.allowExternalProcessing),'external media authorization');
+    check(input.composer===undefined||(typeof input.composer==='string'&&/^[a-z][a-z0-9._-]{0,63}$/.test(input.composer)),'film composer');
+    const attached=(input.assetIds??[]).map(id=>assetId.test(id??'')&&getAsset.get(id));
+    if(attached.some(asset=>!asset))throw new HttpError(404,'An attached media asset is not available.');
+    const video=attached.find(asset=>asset.type.startsWith('video/'));
+    const audioReferences=attached.filter(asset=>asset.type.startsWith('audio/'));
+    let task;
+    if(video){
+      const state=snapshot();
+      task=filmTaskRunner.create({conversationId,request:{assetId:video.id,referenceAudioIds:audioReferences.map(asset=>asset.id),text:input.text,composer:input.composer,bpm:input.bpm,key:input.key,seed:input.seed??1,
+        allowExternalProcessing:input.allowExternalProcessing===true,projectId:state.projectId,baseRevision:state.revision},idempotencyKey:input.idempotencyKey??null});
+    }else{
+      const priorMessage=[...chatStore.messages(conversationId)].reverse().find(message=>message.taskId&&filmTaskRunner.get(message.taskId)?.status==='completed');
+      const priorFilmTask=priorMessage?filmTaskRunner.get(priorMessage.taskId):null;
+      if(priorFilmTask){
+        try{reviseFilmComposition(priorFilmTask.result.composition.plan,input.text,{cues:priorFilmTask.result.cueSheet.cues,seed:input.seed??1});}
+        catch(error){throw new HttpError(422,error.message);}
+        const state=snapshot();
+        task=filmTaskRunner.create({conversationId,request:{revisionOf:priorFilmTask.id,text:input.text,seed:input.seed??1,projectId:state.projectId,baseRevision:state.revision},idempotencyKey:input.idempotencyKey??null});
+      }else{
+      const provider=input.provider??'deterministic-cpu';
+      check(typeof provider==='string'&&/^[a-z][a-z0-9._-]{0,63}$/.test(provider),'composition provider');
+      const brief={title:input.text.trim().slice(0,120)||'Untitled composition',description:input.text||'Create a cinematic music cue',duration:input.duration??30,bpm:input.bpm??100,key:input.key??'D',scale:'phrygian'};
+      task=taskRunner.create({provider,baseRevision:snapshot().revision,idempotencyKey:input.idempotencyKey??null,request:{brief,profileId:'cinematic-reveal',seed:input.seed??1,sampleLimit:8,provider}});
+      }
+    }
+    const message=chatStore.addMessage({conversationId,role:'user',text:input.text,assetIds:attached.map(asset=>asset.id),taskId:task.id});
+    return json(res,202,{message,task});
+  }
+  if (path.startsWith('/api/film/tasks/')) {
+    const exportMatch=/^\/api\/film\/tasks\/([a-f0-9-]{36})\/export$/.exec(path);
+    if(exportMatch){
+      if(method!=='POST')return methodNotAllowed(res,'POST');requireToken(req,res);
+      const task=filmTaskRunner.get(exportMatch[1]);if(!task||task.status!=='completed'||!task.result?.preview)throw new HttpError(409,'A completed film score is required to export.');
+      const input=await readProjectUpdate(req);check(record(input)&&Object.keys(input).every(key=>['format','mode'].includes(key)),'film export options');
+      return deliverFilmTask(req,res,task,input.format,input.mode??'music');
+    }
+    const outputMatch=/^\/api\/film\/tasks\/([a-f0-9-]{36})\/(preview\.wav|score\.mid)$/.exec(path);
+    if(outputMatch){
+      if(method!=='GET'&&method!=='HEAD')return methodNotAllowed(res,'GET, HEAD');
+      const [,id,output]=outputMatch,task=filmTaskRunner.get(id);
+      if(!task||task.status!=='completed'||!task.result?.preview)throw new HttpError(404,'Score preview not found');
+      const workspace=process.env.CINESCORE_MEDIA_WORKSPACE??resolve(tmpdir(),'cinescore-media');
+      const file=resolve(workspace,id,output==='score.mid'?'score.mid':'score-preview.wav');
+      const info=await stat(file).catch(()=>null);if(!info?.isFile()||info.size>assetLimit)throw new HttpError(404,'Score preview not found');
+      if(new URL(req.url,'http://localhost').searchParams.has('download'))res.setHeader('Content-Disposition',`attachment; filename="${output==='score.mid'?'score.mid':'score-preview.wav'}"`);
+      return serveFile(req,res,file,info.size,output==='score.mid'?'audio/midi':'audio/wav',true);
+    }
+    const match=/^\/api\/film\/tasks\/([a-f0-9-]{36})(?:\/(cancel|retry|apply|cues|map-sample))?$/.exec(path);
+    if(!match)throw new HttpError(404,'Film task not found');
+    const [,id,action]=match;
+    if(!action){if(method!=='GET')return methodNotAllowed(res,'GET');const task=filmTaskRunner.get(id);if(!task)throw new HttpError(404,'Film task not found');return json(res,200,{...task,progress:Number(task.progress?.completed??0)*100});}
+    if(method!=='POST')return methodNotAllowed(res,'POST');requireToken(req,res);
+    if(action==='cues'){
+      const input=await readProjectUpdate(req),task=filmTaskRunner.get(id);
+      if(!task||task.status!=='completed'||!task.result?.cueSheet?.cues)throw new HttpError(409,'A completed film score is required to edit cues.');
+      check(record(input)&&Array.isArray(input.cues)&&input.cues.length===task.result.cueSheet.cues.length&&input.cues.length<=128,'cue sheet');
+      const original=task.result.cueSheet.cues,seen=new Set();
+      const updates=input.cues.map((item,index)=>{
+        check(record(item)&&typeof item.id==='string'&&typeof item.label==='string'&&item.label.trim().length>0&&item.label.length<=120&&number(item.start,0,task.result.video.metadata.durationSeconds),'cue');
+        if(seen.has(item.id)||!original.some(cue=>cue.id===item.id))throw new HttpError(400,'Cue IDs must be unique and belong to this score.');seen.add(item.id);
+        return {id:item.id,label:item.label.trim(),start:item.start,index};
+      }).sort((a,b)=>a.start-b.start);
+      const current=snapshot();
+      if(task.result.artifact.versionLabel==='Applied score'&&current.projectId!==task.result.artifact.projectId)throw new HttpError(409,'Open the score project linked to this conversation before changing applied cue markers.');
+      const result=structuredClone(task.result),plan=result.composition.plan,oldPlanCues=plan.brief.cuePoints;
+      const cues=updates.map(update=>{const old=original.find(cue=>cue.id===update.id);return {...old,order:update.index,timeSeconds:update.start,title:update.label,source:'user-corrected',confidence:null,description:old.description};});
+      const pairs=oldPlanCues.map(oldCue=>{const attached=original.find(cue=>Math.abs(cue.timeSeconds-oldCue.time)<.002&&cue.title===oldCue.name);const update=attached&&updates.find(item=>item.id===attached.id);return {before:oldCue,after:update?{name:update.label,time:update.start}:oldCue};});
+      const cuePoints=pairs.map(pair=>pair.after).sort((a,b)=>a.time-b.time);
+      const changed=pairs.filter(pair=>pair.before.name!==pair.after.name||pair.before.time!==pair.after.time);
+      plan.brief.cuePoints=cuePoints;plan.cuePoints=cuePoints;result.cueSheet.cues=cues;
+      if(result.artifact.versionLabel==='Applied score')result.composition.operations=changed.map(({before,after})=>({op:'edit_cue',id:compositionCueId(plan,before),name:after.name,time:after.time}));
+      else result.composition.operations=intelligence.planToOperations(plan,{name:plan.brief.title});
+      includePicture(result.composition.operations,result.video);
+      if(!result.composition.operations.length)throw new HttpError(400,'No cue changes were supplied.');
+      result.baseRevision=current.revision;result.artifact={...result.artifact,revision:current.revision};
+      result.message={...result.message,cueSheet:{cues:cues.map(cue=>({id:cue.id,start:cue.timeSeconds,label:cue.title,treatment:cue.musicalIntent?.suggestion??'User-corrected cue'}))}};
+      db.prepare('UPDATE film_task SET result_json=?,updated_at=? WHERE id=?').run(JSON.stringify(result),new Date().toISOString(),id);
+      return json(res,200,{task:filmTaskRunner.get(id)});
+    }
+    if(action==='map-sample'){
+      const input=await readProjectUpdate(req),task=filmTaskRunner.get(id);
+      check(record(input)&&assetId.test(input.contentId??'')&&typeof input.trackId==='string','sample mapping selection');
+      if(!task||task.status!=='completed'||!task.result?.composition?.plan)throw new HttpError(409,'A completed score is required to map a sample.');
+      const recommendation=task.result.sampleMappings?.find(item=>item.trackId===input.trackId)?.recommendations?.find(item=>item.contentId===input.contentId);
+      if(!recommendation)throw new HttpError(404,'That sample is not recommended for this track.');
+      let assetIdValue=recommendation.assetId;
+      if(!assetIdValue){if(!assetId.test(recommendation.catalogueId??''))throw new HttpError(404,'This recommendation has no importable local catalogue entry.');const imported=await sampleCatalogue.import(recommendation.catalogueId);if(!imported)throw new HttpError(404,'This sample is no longer available in the configured local catalogue.');assetIdValue=imported.id;}
+      const current=snapshot();if(task.result.artifact.versionLabel==='Applied score'&&current.projectId!==task.result.artifact.projectId)throw new HttpError(409,'Open the associated Studio project before changing applied sample mappings.');
+      const result=structuredClone(task.result),plan=result.composition.plan,track=plan.tracks.find(item=>item.id===input.trackId);
+      if(!track)throw new HttpError(404,'Score track not found.');
+      const pitchRange=recommendation.pitchRange;
+      track.instrument='sample';track.sampleMap=[{asset:assetIdValue,pitch:recommendation.rootPitch,lowPitch:pitchRange?.[0]??0,highPitch:pitchRange?.[1]??127,velocityLow:0,velocityHigh:1,...(recommendation.compatibleArticulations?.[0]?{articulation:recommendation.compatibleArticulations[0]}:{})}];
+      result.sampleMappings=result.sampleMappings.map(mapping=>mapping.trackId===input.trackId?{...mapping,recommendations:mapping.recommendations.map(item=>item.contentId===input.contentId?{...item,assetId:assetIdValue,requiresImport:false,zone:track.sampleMap[0]}:item)}:mapping);
+      const workspace=process.env.CINESCORE_MEDIA_WORKSPACE??resolve(tmpdir(),'cinescore-media');
+      const preview=await renderFilmPlan(plan,resolve(workspace,id,'score-preview.wav'));
+      result.preview={...result.preview,sizeBytes:preview.sizeBytes,durationSeconds:preview.durationSeconds,sampleRate:preview.sampleRate,rms:preview.rms,peak:preview.peak,renderer:preview.renderer,limitations:preview.limitations};
+      result.artifact={...result.artifact,sampleMappings:result.sampleMappings,loudnessRms:preview.rms};
+      if(result.artifact.versionLabel==='Applied score')result.composition.operations=filmPlanDiffOperations(task.result.composition.plan,plan);
+      else result.composition.operations=intelligence.planToOperations(plan,{name:plan.brief.title});
+      includePicture(result.composition.operations,result.video);
+      result.baseRevision=current.revision;result.artifact.revision=current.revision;
+      result.message={...result.message,sampleMappings:result.sampleMappings};
+      db.prepare('UPDATE film_task SET result_json=?,updated_at=? WHERE id=?').run(JSON.stringify(result),new Date().toISOString(),id);
+      return json(res,200,{task:filmTaskRunner.get(id),asset:getAsset.get(assetIdValue)});
+    }
+    if(action==='apply'){
+      const input=await readProjectUpdate(req),task=filmTaskRunner.get(id);
+      check(record(input)&&input.approved===true&&Number.isSafeInteger(input.revision),'film score approval');
+      if(!task)throw new HttpError(404,'Film task not found');
+      if(task.status!=='completed'||!task.result?.composition?.operations?.length)throw new HttpError(409,'This film task has no completed score proposal to apply.');
+      if(input.revision!==task.result.baseRevision||snapshot().revision!==input.revision)throw new HttpError(409,'The project changed since this score was prepared. Open the associated project and retry from its current revision.');
+      await runTool('apply_edits',{revision:input.revision,label:`Apply film score: ${task.result.composition.plan.brief.title}`.slice(0,256),operations:task.result.composition.operations},'film-task');
+      const current=snapshot();chatStore.updateProject(task.conversationId,current.projectId,current.revision);
+      const updated=structuredClone(task.result);updated.artifact={...updated.artifact,projectId:current.projectId,revision:current.revision,versionLabel:'Applied score'};
+      db.prepare('UPDATE film_task SET result_json=?,updated_at=? WHERE id=?').run(JSON.stringify(updated),new Date().toISOString(),id);
+      return json(res,200,{task:filmTaskRunner.get(id),project:current});
+    }
+    const task=action==='cancel'?filmTaskRunner.cancel(id):filmTaskRunner.retry(id);
+    if(!task)throw new HttpError(404,'Film task not found');
+    return json(res,200,{...task,progress:Number(task.progress?.completed??0)*100});
   }
   if (path === '/api/project') {
     if (method === 'GET') return json(res, 200, transaction(snapshot, 'DEFERRED'));
@@ -857,6 +1317,217 @@ async function route(req, res) {
     if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
     requireToken(req, res);
     return json(res, 201, await importAsset(req));
+  }
+  if (path === '/api/intelligence/status') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    return json(res, 200, intelligence.status());
+  }
+  if (path === '/api/intelligence/profiles') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    return json(res, 200, intelligence.listProfiles());
+  }
+  if (path === '/api/intelligence/search') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const limit = Number(query.get('limit') ?? 20);
+    check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'intelligence search limit');
+    const offset = Number(query.get('offset') ?? 0);
+    check(Number.isSafeInteger(offset) && offset >= 0 && offset <= 500, 'intelligence search offset');
+    const optionalNumberParam = key => {
+      if (query.get(key) === null) return undefined;
+      const value = Number(query.get(key));
+      check(Number.isFinite(value) && value >= 0 && value <= 86400, `intelligence search ${key}`);
+      return value;
+    };
+    const filters = {
+      instrument: query.get('instrument') ?? undefined, role: query.get('role') ?? undefined,
+      family: query.get('family') ?? undefined, category: query.get('category') ?? undefined,
+      license: query.get('license') ?? undefined, keyName: query.get('key') ?? undefined,
+      mode: query.get('mode') ?? undefined, genre: query.get('genre') ?? undefined, scene: query.get('scene') ?? undefined,
+      tag: query.get('tag') ?? undefined, tags: query.getAll('tag').filter(Boolean),
+      oneShot: query.has('oneShot') ? query.get('oneShot') === 'true' : undefined,
+      loop: query.has('loop') ? query.get('loop') === 'true' : undefined,
+      tempoMin: optionalNumberParam('tempoMin'), tempoMax: optionalNumberParam('tempoMax'),
+      minDuration: optionalNumberParam('minDuration'), maxDuration: optionalNumberParam('maxDuration'),
+      referenceSampleId: query.get('referenceSampleId') ?? undefined,
+    };
+    for (const key of ['oneShot','loop']) if (query.has(key)) check(['true','false'].includes(query.get(key)), `intelligence search ${key}`);
+    const profileId = query.get('profileId') ?? undefined;
+    const context = query.get('context') ?? 'general';
+    const items = intelligence.search({ text:query.get('q') ?? '', filters, profileId, context, limit, offset });
+    return json(res, 200, { items, count:items.length, index:intelligence.status() });
+  }
+  if (path === '/api/intelligence/index') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input), 'intelligence index request');
+    check(input.full === undefined || bool(input.full), 'intelligence index full');
+    check(input.includeFeatures === undefined || bool(input.includeFeatures), 'intelligence index includeFeatures');
+    return json(res, 202, intelligence.startIndex({ full:input.full === true, includeFeatures:input.includeFeatures !== false }));
+  }
+  if (path.startsWith('/api/intelligence/jobs/')) {
+    const cancel = /^\/api\/intelligence\/jobs\/([0-9a-f-]{36})\/cancel$/.exec(path);
+    if (cancel) {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      requireToken(req, res);
+      const job = intelligence.cancelIndex(cancel[1]);
+      if (!job) throw new HttpError(404, 'Intelligence job not found');
+      return json(res, 200, job);
+    }
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    const id = path.slice('/api/intelligence/jobs/'.length);
+    check(/^[0-9a-f-]{36}$/.test(id), 'intelligence job id');
+    const job = intelligence.jobStatus(id);
+    if (!job) throw new HttpError(404, 'Intelligence job not found');
+    return json(res, 200, job);
+  }
+  if (path === '/api/intelligence/plan') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && record(input.brief), 'composition brief');
+    const plan = await intelligence.plan(input.brief, { profileId:input.profileId, seed:input.seed,
+      preferences:input.preferences, filters:input.filters, sampleLimit:input.sampleLimit });
+    return json(res, 200, { plan, operations:intelligence.planToOperations(plan), index:intelligence.status() });
+  }
+  if (path === '/api/intelligence/apply') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && Number.isSafeInteger(input.revision) && input.revision >= 0 && record(input.plan), 'composition application');
+    const operations = intelligence.planToOperations(input.plan, { name:input.name ?? input.plan.brief?.title });
+    const label = name(input.label) ? input.label.slice(0, 256) : 'Apply AI music director plan';
+    return json(res, 200, await runTool('apply_edits', { revision:input.revision, label, operations }, 'studio'));
+  }
+  if (path === '/api/intelligence/evaluate') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && record(input.plan) && record(input.measurements), 'composition evaluation');
+    return json(res, 200, intelligence.evaluate(input.plan, input.measurements, { feedback:input.feedback, iteration:input.iteration ?? 0 }));
+  }
+  if (path === '/api/intelligence/feedback') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && typeof input.action === 'string' && Number.isFinite(input.score), 'preference feedback');
+    return json(res, 201, intelligence.feedback(input));
+  }
+  if (path === '/api/intelligence/preferences') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && typeof input.profileId === 'string' && record(input.feedback), 'production preference update');
+    return json(res, 200, intelligence.updatePreferences(input.profileId, input.feedback));
+  }
+  if (path === '/api/intelligence/knowledge') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const limit = Number(query.get('limit') ?? 20);
+    check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'musical knowledge limit');
+    return json(res, 200, intelligence.searchKnowledge({ query:query.get('q') ?? undefined,
+      kind:query.get('kind') ?? undefined, subject:query.get('subject') ?? undefined,
+      predicate:query.get('predicate') ?? undefined, limit }));
+  }
+  if (path === '/api/ai/provider') {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET');
+    return json(res, 200, {
+      defaultProvider:'deterministic-cpu',
+      engines:publicCompositionEngines({ zcodeAi:compositionProvider, modules:localCompositionEngines }),
+      vision:{configured:visionProvider.configured,provider:visionProvider.configured?visionProvider.id:null,remote:visionProvider.remote,
+        externalTransferRequiresConsent:true,message:visionProvider.configured?'Visual analysis uses the separately configured vision provider.':'No visual understanding is available until a vision-capable provider is configured.'},
+      zcodeAi:{ configured:compositionProvider.configured,
+        mode:compositionProvider.configured ? 'supervised-symbolic-adapter' : 'not-configured',
+        message:compositionProvider.configured ? 'Generated notes remain a proposal until reviewed.' : 'Configure Z.ai credentials and model, or set CINESCORE_AI_PROVIDER_MODULE for a local adapter.' },
+    });
+  }
+  if (path === '/api/ai/prepare-midi-import') {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && assetId.test(input.assetId ?? ''), 'MIDI asset ID');
+    check(Number.isSafeInteger(input.revision) && input.revision >= 0, 'MIDI import revision');
+    if (snapshot().revision !== input.revision) throw new HttpError(409, 'Arrangement changed. Read the latest project revision and prepare this MIDI import again.');
+    const asset = getAsset.get(input.assetId);
+    if (!asset || asset.type !== 'audio/midi' || asset.size > 16 * 1024 * 1024) throw new HttpError(422, 'Choose a registered MIDI asset up to 16 MiB.');
+    check(input.offset === undefined || (typeof input.offset === 'number' && Number.isFinite(input.offset) && input.offset >= 0 && input.offset <= 86400), 'MIDI import offset');
+    check(input.sampleMappings === undefined || Array.isArray(input.sampleMappings), 'MIDI sample mappings');
+    let prepared;
+    try { prepared = planMidiImport(readFileSync(resolve(assetDir, asset.id)), { offset:input.offset ?? 0, mappings:input.sampleMappings ?? [] }); }
+    catch (error) { throw new HttpError(422, error.message); }
+    const families = [...new Set(prepared.tracks.map(track => track.instrumentFamily))];
+    const sampleMatches = Object.fromEntries(families.map(family => [family, intelligence.search({ text:family, filters:{ family }, context:'composition', limit:3 })]));
+    return json(res, 200, { revision:input.revision, ...prepared, sampleMatches,
+      instructions:'Review track/program groups and sampleMatches. Import any chosen contentId through import_sample_candidate, add it to sampleMappings, then apply the returned operations at this exact revision.' });
+  }
+  if (path === '/api/ai/tasks') {
+    if (method === 'GET') {
+      const query = new URL(req.url, 'http://localhost').searchParams;
+      const limit = Number(query.get('limit') ?? 50);
+      check(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100, 'AI task limit');
+      return json(res, 200, { items:taskRunner.list({ limit }) });
+    }
+    if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
+    requireToken(req, res);
+    const input = await readProjectUpdate(req);
+    check(record(input) && record(input.brief), 'AI composition brief');
+    const provider = input.provider ?? 'deterministic-cpu';
+    check(typeof provider === 'string' && /^[a-z][a-z0-9._-]{0,63}$/.test(provider), 'AI provider');
+    if (provider !== 'deterministic-cpu' && !(provider === 'zcode-ai' ? compositionProvider.configured : localCompositionEngines.get(provider)?.configured)) {
+      throw new HttpError(503, `Composition engine ${provider} is not configured. Configure its local adapter in CINESCORE_COMPOSITION_ENGINE_MODULES.`);
+    }
+    const task = taskRunner.create({ provider, baseRevision:snapshot().revision, idempotencyKey:input.idempotencyKey ?? null,
+      request:{ brief:input.brief, profileId:input.profileId ?? 'cinematic-reveal', seed:input.seed ?? 1, sampleLimit:input.sampleLimit ?? 8, provider } });
+    return json(res, 202, task);
+  }
+  if (path.startsWith('/api/ai/tasks/')) {
+    const outputMatch=/^\/api\/ai\/tasks\/([a-f0-9-]{36})\/(preview\.wav|score\.mid)$/.exec(path);
+    if(outputMatch){
+      if(method!=='GET'&&method!=='HEAD')return methodNotAllowed(res,'GET, HEAD');
+      const [,id,output]=outputMatch,task=taskRunner.get(id);
+      if(!task?.proposal?.plan||!['review','applied'].includes(task.status))throw new HttpError(404,'Composition preview not found');
+      const directory=resolve(tmpdir(),'cinescore-media',`composition-${id}`);await mkdir(directory,{recursive:true,mode:0o700});
+      const file=resolve(directory,output),info=await stat(file).catch(()=>null);
+      if(!info?.isFile()){
+        if(output==='preview.wav')await renderPlanPreview(task.proposal.plan,file);
+        else await writeFile(file,Buffer.from(writeMidi(task.proposal.plan.tracks.flatMap(track=>track.notes),task.proposal.plan.brief.bpm)),{mode:0o600});
+      }
+      const final=await stat(file);if(final.size>assetLimit)throw new HttpError(413,'Composition preview exceeds the output limit');
+      if(new URL(req.url,'http://localhost').searchParams.has('download'))res.setHeader('Content-Disposition',`attachment; filename="${output==='score.mid'?'score.mid':'score-preview.wav'}"`);
+      return serveFile(req,res,file,final.size,output==='score.mid'?'audio/midi':'audio/wav',true);
+    }
+    const match = /^\/api\/ai\/tasks\/([0-9a-f-]{36})(?:\/(cancel|approve|retry))?$/.exec(path);
+    if (!match) throw new HttpError(404, 'AI task not found');
+    const [, id, action] = match;
+    if (!action) {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      const task = taskRunner.get(id);
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 200, task);
+    }
+    if (method !== 'POST') return methodNotAllowed(res, 'POST');
+    requireToken(req, res);
+    if (action === 'cancel') {
+      const task = taskRunner.cancel(id);
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 200, task);
+    }
+    if (action === 'retry') {
+      const task = taskRunner.retry(id);
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 202, task);
+    }
+    const input = await readProjectUpdate(req);
+    check(record(input), 'AI task approval');
+    try {
+      const task = await taskRunner.approve(id, { approved:input.approved, revision:input.revision });
+      if (!task) throw new HttpError(404, 'AI task not found');
+      return json(res, 200, task);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(error.message.includes('changed') || error.message.includes('revision') ? 409 : 422, error.message);
+    }
   }
   if (path === '/api/sample-catalogue') {
     if (method !== 'GET') return methodNotAllowed(res, 'GET');

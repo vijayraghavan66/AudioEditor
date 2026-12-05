@@ -12,13 +12,13 @@ All three leave bar 7 sparse and return in bar 8. The alternatives share a tempo
 
 ## Sample selection and attribution
 
-The repeating kick, snare, hats, toms, darbuka, sub and midbass samples are CC0 assets selected from the local catalogue and checked against their SHA-256 values. Waveform analysis selected a short-transient kick centered in 60–120 Hz, a snare with a strong early transient, a sub centered mostly below 60 Hz, and a midbass source with harmonics added through CineScore saturation.
+The repeating percussion and bass parts use CC0 samples selected from the configured local catalogue. Local sample names, file paths, hashes and acoustic measurements are kept outside the repository.
 
-The Indian field recording is `Thakil & Nadaswaram during temple Deeparadhana.ogg`, licensed CC BY 4.0. It remains a short, separately muted field excerpt, not an isolated or tempo-locked instrument kit. Credit: **“Thakil & Nadaswaram during temple Deeparadhana.ogg — Vis M”**, [source recording](https://commons.wikimedia.org/wiki/File:Thakil_%26_Nadaswaram_during_temple_Deeparadhana.ogg), CC BY 4.0. The full credit, source path and hash are in the local manifest. No staging, ShareAlike, research-only or license-conflicted recordings were selected.
+The optional Indian field excerpt is separately muted and is not represented as an isolated or tempo-locked instrument kit. When using a locally sourced recording, keep its license and attribution with the local media record; do not commit local asset manifests or filesystem paths. Do not use samples whose terms prohibit the intended use.
 
 ## Generation and verification
 
-The reusable generator is [create_project_titan.py](/Users/vijay-25589/Projects/FLStudioWebapp_Vijay/scripts/music_engine/create_project_titan.py). It refuses to overwrite a project with the same title, validates sample licenses and hashes, uploads missing audio by content hash, creates the CineScore project through the revision-safe API, and writes aligned MIDI files. Its patterns are deterministic; no foundation model generated the MIDI or audio.
+The reusable generator is [create_project_titan.py](../scripts/music_engine/create_project_titan.py). It refuses to overwrite a project with the same title, validates sample licenses and hashes, uploads missing audio by content hash, creates the CineScore project through the revision-safe API, and writes aligned MIDI files. Its patterns are deterministic; no foundation model generated the MIDI or audio.
 
 Run its pattern checks with:
 
@@ -26,6 +26,8 @@ Run its pattern checks with:
 TITAN_PYTHON=/path/to/python-with-mido node --test tests/project-titan-patterns.test.mjs
 ```
 
-The current WAVs are stereo 48 kHz / 24-bit, 14.162 seconds long (the nominal eight bars are 14.118 seconds; the renderer adds a 44 ms tail). FFmpeg EBU R128 and independent 4× true-peak checks found no clipped samples. Core true peaks are A −2.4 dBTP, B −2.3 dBTP and C −2.6 dBTP; motif-layer versions are A −1.2 dBTP, B −2.2 dBTP and C −1.0 dBTP. Layer-bus gains were reduced after earlier renders approached 0 dBTP.
+At generation time, set `SAMPLE_CATALOGUE_ROOT` if the library is outside the checkout and provide `CINESCORE_TITAN_SAMPLE_ROLE_IDS` as a private JSON mapping from the documented sample roles to IDs in that local catalogue. The optional field layer is disabled by default; enable it only with `CINESCORE_TITAN_INDIAN_FIELD_ID` after its local license metadata has been reviewed. Keep those values and any generated manifests out of Git.
+
+Generated WAVs use stereo 48 kHz / 24-bit output. The renderer adds a short tail to the nominal timeline duration. FFmpeg EBU R128 and independent true-peak checks can be used to verify exported renders; project documentation does not include local sample measurements.
 
 These measurements check headroom and signal balance; they do not establish that the grooves feel compelling. The short audios and editable tracks are for user audition. No 60–90 second score is created until the user chooses a core direction.

@@ -6,10 +6,11 @@ from pathlib import Path
 import mido
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / 'projects/project-titan'
-CAT = ROOT / 'samples/catalog.sqlite'
-INDIAN_CAT = ROOT / 'samples/indian/catalog.sqlite'
-INDIAN_ROOT = ROOT / 'samples'
+SAMPLE_ROOT = Path(os.environ.get('SAMPLE_CATALOGUE_ROOT', ROOT / 'samples')).expanduser().resolve()
+OUT = Path(os.environ.get('CINESCORE_TITAN_OUTPUT_DIR', ROOT / 'projects/project-titan')).expanduser().resolve()
+CAT = Path(os.environ.get('CINESCORE_TITAN_SAMPLE_CATALOGUE_DB', SAMPLE_ROOT / 'catalog.sqlite')).expanduser().resolve()
+INDIAN_CAT = Path(os.environ.get('CINESCORE_TITAN_INDIAN_CATALOGUE_DB', SAMPLE_ROOT / 'indian/catalog.sqlite')).expanduser().resolve()
+INDIAN_ROOT = SAMPLE_ROOT
 PORT = int(os.environ.get('PORT', '4318'))
 BASE = f'http://127.0.0.1:{PORT}'
 BPM = 136
@@ -19,38 +20,33 @@ BAR = STEP * 16
 DURATION = BAR * 8
 NAME = 'PROJECT TITAN — Villain Reveal | 8-Bar Groove Auditions'
 
-SAMPLES = {
-  'kick': 'smp_f5c4a0fb2790ae0790728a08e8f1752a33dacc4f',
-  'kick_alt': 'smp_5b72cfcb0ae6c9facedfa94227787019ff4cc688',
-  'snare': 'smp_06190371988991c700e6c1e6ca7504eea9b26cd4',
-  'snare_alt': 'smp_0cae3f82281ced355ed26ebe6f71b90e6f8edf9c',
-  'hat_closed': 'smp_bb50bd47fab548c41c33fc091e8aa05beeaf6912',
-  'hat_open': 'smp_ec83bc92d7e970491ba8900b1dc7274029fad73c',
-  'tom_low': 'smp_20f14fce2a2779464f2d728f505a8073f65522de',
-  'tom_high': 'smp_5f96934494a71daf149064c5287b0b18f8befaef',
-  'darbuka': 'smp_b56f0f2063d4985397b1028b26c091e77f775f14',
-  'sub_c1': 'smp_ed5b935eed0c215b687cbc7863438809694b4c96',
-  'sub_g1': 'smp_b3251b4ed0ca76f79a86a67d9cc64d938332ae4e',
-  'bass_a1': 'smp_578ae19eabd39a8deab2d480492b9e76f838893c',
-  'bass_e2': 'smp_cfcfa731e2ee8dd658d2662d623401c05fa7745a',
-  'metal_big': 'smp_c76ed72f7b193e470a96b74042eefff8e3f7f42d',
-  'metal_accent': 'smp_40debabc760418678b6db9d2e239e89e39f7f688',
-  'brass_bb3': 'smp_1170cc4d9a70ab637e505ebd04528094d14271aa',
-}
+SAMPLE_ROLES = ('kick','kick_alt','snare','snare_alt','hat_closed','hat_open','tom_low','tom_high','darbuka',
+                'sub_c1','sub_g1','bass_a1','bass_e2','metal_accent')
 
-# One shared palette selected from the 22,639-row catalogue, then checked by
+
+def sample_role_ids():
+    try:
+        mapping = json.loads(os.environ.get('CINESCORE_TITAN_SAMPLE_ROLE_IDS', '{}'))
+    except json.JSONDecodeError as error:
+        raise RuntimeError('CINESCORE_TITAN_SAMPLE_ROLE_IDS must be a JSON object') from error
+    if not isinstance(mapping, dict) or any(not isinstance(mapping.get(role), str) or not mapping[role] for role in SAMPLE_ROLES):
+        missing = [role for role in SAMPLE_ROLES if not isinstance(mapping, dict) or not mapping.get(role)]
+        raise RuntimeError('Configure local sample IDs for roles: ' + ', '.join(missing))
+    return {role: mapping[role] for role in SAMPLE_ROLES}
+
+# One shared palette selected from the configured local catalogue, then checked by
 # waveform/transient analysis. CC0 only for the repeating hit/bass source pool.
 def verified_master_samples():
     db = sqlite3.connect(CAT); db.row_factory = sqlite3.Row
     result = {}
     try:
-        for role, sid in SAMPLES.items():
+        for role, sid in sample_role_ids().items():
             row = db.execute('SELECT * FROM assets WHERE asset_id=?', (sid,)).fetchone()
             if not row: raise RuntimeError(f'Missing sample {role}: {sid}')
             info = dict(row)
             if not (info.get('license') or '').lower().startswith('cc0'):
                 raise RuntimeError(f'Refusing non-CC0 repeated sample {role}: {info.get("license")}')
-            path = ROOT / 'samples' / info['relative_path']
+            path = SAMPLE_ROOT / info['relative_path']
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if digest != info['sha256']: raise RuntimeError(f'SHA-256 mismatch for {role}')
             result[role] = {**info, 'path':str(path)}
@@ -58,16 +54,18 @@ def verified_master_samples():
     return result
 
 def verified_indian_texture():
+    asset_id = os.environ.get('CINESCORE_TITAN_INDIAN_FIELD_ID')
+    if not asset_id: return None
     db = sqlite3.connect(INDIAN_CAT); db.row_factory = sqlite3.Row
     try:
-        row = db.execute("SELECT * FROM assets WHERE asset_id=?", ('ind_9054aecac8f3280ef3aa091f0e8068c9e430ffd4',)).fetchone()
-        if not row: raise RuntimeError('Verified Indian texture catalogue row missing')
+        row = db.execute("SELECT * FROM assets WHERE asset_id=?", (asset_id,)).fetchone()
+        if not row: raise RuntimeError('Configured Indian field recording is absent from the local catalogue')
         info = dict(row); path = INDIAN_ROOT / info['relative_path']
         if info['validation_status'] != 'valid' or not info['automatic_commercial_selection'] or not info['commercial_production_permissions']:
-            raise RuntimeError('Indian texture is not cleared for commercial production')
-        if info['license'] != 'CC BY 4.0': raise RuntimeError(f'Unexpected Indian texture licence: {info["license"]}')
+            raise RuntimeError('Configured field recording is not cleared for commercial production')
+        if info['license'] != 'CC BY 4.0': raise RuntimeError(f'Unexpected field-recording licence: {info["license"]}')
         if hashlib.sha256(path.read_bytes()).hexdigest() != info['sha256']:
-            raise RuntimeError('Indian texture SHA-256 mismatch')
+            raise RuntimeError('Configured field-recording SHA-256 mismatch')
         return {**info, 'path':str(path)}
     finally: db.close()
 
@@ -198,7 +196,7 @@ def main():
     if any(p['name']==NAME for p in existing): raise SystemExit(f'Project already exists: {NAME}; refusing duplicate/overwrite')
     assets=call('/api/assets'); known={x['id'] for x in assets}
     runtime={key:upload_if_missing(row['path'],known) for key,row in rows.items()}
-    indian_asset=upload_if_missing(indian['path'],known)
+    indian_asset=upload_if_missing(indian['path'],known) if indian else None
     tracks=[]; buses=[]; midi_manifest={}
     groups={
       'A':('titan-a-core','titan-a-layers','#e6a15f'),
@@ -231,9 +229,9 @@ def main():
         hook={'id':f'titan-{demo.lower()}-hook','name':f'Demo {demo} — Original Villain Motif','color':color,'gain':.42,'pan':0,'mute':False,'solo':False,'kind':'midi','instrument':'sawtooth','notes':[],'clips':[],'bus':layers,'fx':[{'type':'lowpass','frequency':2100},{'type':'saturation','drive':2.2,'mix':.16}]}
         add_hook(demo,hook);tracks.append(hook);all.append(hook)
         midi_manifest[demo]=all
-        if demo=='A':
-            # Recorded thavil+nadaswaram field phrase: separate optional lane, not a quantized kit.
-            field={'id':'titan-a-thavil-field','name':'Demo A — Thavil + Nadaswaram field excerpt (CC BY 4.0)','color':color,'gain':1,'pan':0,'mute':False,'solo':False,'kind':'audio','clips':[{'id':'titan-a-thavil-field-clip','name':'Thakil & Nadaswaram during temple Deeparadhana — excerpt','asset':indian_asset,'start':round(3*BAR,6),'offset':0,'duration':4.0,'gain':.24,'fadeIn':.12,'fadeOut':.35}],'bus':layers}
+        if demo=='A' and indian_asset:
+            # Optional licensed field phrase remains a separate, unquantized lane.
+            field={'id':'titan-a-thavil-field','name':'Demo A — Licensed field excerpt','color':color,'gain':1,'pan':0,'mute':False,'solo':False,'kind':'audio','clips':[{'id':'titan-a-thavil-field-clip','name':'Licensed field excerpt','asset':indian_asset,'start':round(3*BAR,6),'offset':0,'duration':4.0,'gain':.24,'fadeIn':.12,'fadeOut':.35}],'bus':layers}
             tracks.append(field);all.append(field)
 
     project={'name':NAME,'bpm':BPM,'key':'D Phrygian','fps':24,'duration':round(DURATION,6),'master':.88,
@@ -243,9 +241,9 @@ def main():
     manifest={'project_name':NAME,'bpm':BPM,'meter':'4/4','key':'D Phrygian','bar_count':8,'duration_seconds':round(DURATION,4),
       'production_plan':{'A':'folk/electronic 3+2+3 eighth-cell accents; one CC BY field excerpt on independently muted layer bus','B':'industrial shifting 5+5+6 sixteenth accents, half-time snare','C':'kuthu-inspired duple kick with three-over-four hand-drum replies; not a transcription of a specific traditional tala'},
       'source_sample_palette':{k:{x:rows[k].get(x) for x in ('asset_id','relative_path','sha256','license','sample_pack','attribution')} for k in rows},
-      'indian_field_texture':{x:indian.get(x) for x in ('asset_id','relative_path','sha256','license','license_url','attribution','instrument_tags','notes','authenticity','automatic_commercial_selection','commercial_production_permissions')},
-      'signal_selection_evidence':{'kick':'CC0 Virtuosity close kick; analysis: strong early transient, 95% energy 60–120Hz; content hash verified','snare':'CC0 VCSL snare; early 100ms RMS about -9.8 dBFS','sub':'CC0 AudioTools sub C1, primarily <60Hz; kick sidechain 0.48','midbass':'CC0 AudioTools FatSaw A1/E2, filtered 100–780Hz + modest saturation; kick duck 0.30','tom_darbuka':'CC0 recorded samples used as sparse responses/fills; no claim they are Tamil folk instruments'},
-      'sample_instrument_scope':'The only licensed Indian sample in the current audition is an optional combined thavil+nadaswaram field recording. It is not treated as isolated or tempo-locked hits. Staging, research-only, noncommercial and ShareAlike assets were not selected.',
+      'optional_field_recording_included':indian is not None,
+      'selection_policy':{'repeated_percussion_and_bass':'CC0-only assets verified from the configured local catalogue','optional_field_recording':'Requires explicit local ID and commercial-use clearance'},
+      'sample_instrument_scope':'Optional local field recordings are used only when explicitly configured and cleared for the intended production. They are not treated as isolated or tempo-locked hits.',
       'project_revision':None,'project_id':None,'previous_projects_preserved':True,'midi_files':[]}
     # Save provenance and six editable MIDI files before project creation; no overwrite.
     OUT.mkdir(parents=True,exist_ok=True)

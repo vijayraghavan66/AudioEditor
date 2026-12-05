@@ -15,6 +15,8 @@ On macOS this opens `http://127.0.0.1:4317`. Pass `npm start -- --no-open` for a
 
 ## Start scoring
 
+The default screen is the chat-first **Chat** workspace: describe music, attach a scene or reference audio, review task progress and timestamped cues, audition versions, and open the exact score proposal in **Studio** for editing. For video scoring, provider-consent behavior, synthetic acceptance and real-Mac acceptance steps, see [Chat-first film scoring](docs/CHAT-FIRST-FILM-SCORING.md).
+
 1. Open **Quick Start**, then import stems, MIDI, or picture. On an empty arrangement you can **Load synthetic starter** to explore a three-track, editable cue. It is optional and never replaces a nonempty arrangement.
 2. Press **Play** to unlock audio. Click the ruler to seek and Shift-drag to loop. Change **Ruler display** to **Timecode** for picture work (non-drop-frame labels).
 3. Shift-click or ⌘-click audio clips to edit them as a group. Drag to move the group without changing internal timing. To crossfade, overlap two adjacent clips on the same track, select both, and click **Crossfade**. It sets linked linear fades over the overlap; the Inspector can edit those fades individually.
@@ -63,3 +65,17 @@ See [development status](DEVELOPMENT_STATUS.md) for remaining limitations. Third
 ## Large sessions and delivery
 
 Use **Projects** to create and switch between autosaved projects. Named copies remain available as snapshots. To opt into silent picture proxies for preview and thumbnails, open `/?pictureProxy=1`; source-audio monitoring and movie delivery still use the original. **Export → Analyze loudness** measures the unmastered mix. WAV and MP3 can optionally target −16 LUFS / −1 dBTP; stems remain unmastered.
+
+## AI-native sample intelligence
+
+The local CLI and MCP can incrementally index a configured sample folder, search by tags and acoustic features, rank instrument compatibility, learn explicit preferences, and plan editable MIDI cues. **Browse local samples** adds an intelligent-match mode after indexing. Audio stays local; SQLite stores only relative paths, fingerprints, metadata, and measurements. See [AI-native intelligence](docs/AI-NATIVE-INTELLIGENCE.md) for setup, limits, commands, and API/MCP operations.
+
+Optional symbolic composition engines can be connected through local adapters; generated notes remain supervised proposals in the Music Director. See [composition engine adapters](docs/COMPOSITION-ENGINES.md) for the contract, structured tools, local setup, and third-party license boundaries.
+
+## Music Director and supervised composition
+
+Open **Music Director** in the lower dock and describe a scene. CineScore prepares two composition proposals, shows their MIDI note layouts and edit operations, and lets you audition each variation locally through the DAW's synth renderer. The saved arrangement stays unchanged until you explicitly approve one proposal against its displayed revision. Proposal tasks persist across restarts and resume safely; an edit is never automatically replayed after an uncertain apply.
+
+The deterministic CPU provider works offline. To use the optional Z.ai symbolic-note provider, configure `CINESCORE_ZAI_API_KEY`, `CINESCORE_ZAI_MODEL`, and optionally `CINESCORE_ZAI_PROTOCOL` in the environment that launches CineScore. A custom local provider can be loaded with `CINESCORE_AI_PROVIDER_MODULE`; details and limits are in [supervised AI tasks](docs/AI-TASKS.md). No provider key is stored in a project or sent to the browser.
+
+The Music Director recognizes a small curated set of explicitly named Indian raga/tala pairs and tonic values. This is a constraint-based composition aid with provenance and confidence labels, not a full theory corpus. In **Browse local samples → Intelligent match**, choose a production profile, filter by instrument family/role, scene, key, mode and tempo, compare two local previews A/B, and record explicit sample feedback. The local preview uses MIDI oscillators; retrieved samples are auditioned separately in the sample browser.

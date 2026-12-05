@@ -23,8 +23,8 @@ import mido
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CATALOG = ROOT / "samples/catalog.sqlite"
-SAMPLE_ROOT = ROOT / "samples"
+SAMPLE_ROOT = Path(os.environ.get("SAMPLE_CATALOGUE_ROOT", ROOT / "samples")).expanduser().resolve()
+CATALOG = Path(os.environ.get("CINESCORE_RHYTHM_SAMPLE_CATALOGUE_DB", SAMPLE_ROOT / "catalog.sqlite")).expanduser().resolve()
 BPM = 132
 TPQN = 480
 BEAT_SEC = 60.0 / BPM
@@ -33,33 +33,44 @@ BAR_SEC = BEAT_SEC * 4.0
 CORE_END = BAR_SEC * 8.0
 PROJECT_END = 30.0
 
-SAMPLE_IDS = {
-    "kick": "smp_f5c4a0fb2790ae0790728a08e8f1752a33dacc4f",
-    "kick_alt": "smp_5b72cfcb0ae6c9facedfa94227787019ff4cc688",
-    "snare": "smp_06190371988991c700e6c1e6ca7504eea9b26cd4",
-    "snare_alt": "smp_0cae3f82281ced355ed26ebe6f71b90e6f8edf9c",
-    "hat_closed": "smp_bb50bd47fab548c41c33fc091e8aa05beeaf6912",
-    "hat_open": "smp_ec83bc92d7e970491ba8900b1dc7274029fad73c",
-    "tom_high": "smp_5f96934494a71daf149064c5287b0b18f8befaef",
-    "tom_low": "smp_20f14fce2a2779464f2d728f505a8073f65522de",
-    "darbuka": "smp_b56f0f2063d4985397b1028b26c091e77f775f14",
-    "sub_c1": "smp_ed5b935eed0c215b687cbc7863438809694b4c96",
-    "sub_g1": "smp_b3251b4ed0ca76f79a86a67d9cc64d938332ae4e",
-    "bass_a1": "smp_578ae19eabd39a8deab2d480492b9e76f838893c",
-    "bass_e1": "smp_886ba842fc973ede12054ded8002f08f4c7b2f9b",
-    "bass_e2": "smp_cfcfa731e2ee8dd658d2662d623401c05fa7745a",
-    "fuzz": "smp_3ca445c374bc05430c679defc9cacc8e0ad23684",
-    "brass_bb3": "smp_1170cc4d9a70ab637e505ebd04528094d14271aa",
-    "brass_f4": "smp_6c8579d0ef90d2d1f555513432bcafc2b44ca9c3",
-    "psaltery_d4": "smp_c7da902f77a64d11710fd538794ff17823c0ded1",
-    "psaltery_d5": "smp_5ac8007c72e2db052fe1d2960f23f21e5e7929cc",
-    "timpani": "smp_ce257351e97df71b0c302beebde3d14ce268e6de",
-    "metal_big": "smp_c76ed72f7b193e470a96b74042eefff8e3f7f42d",
-    "metal_massive": "smp_39d1d0181bc691962a0b7facf1317f9b5e662067",
-    "metal_heavy": "smp_1a68f4daa29bb9891b12aa500e4ed85d23d07baa",
-    "impact": "smp_88e6382f09a13cfa637279a6c5124d6079236774",
-    "thrum_texture": "smp_3ca445c374bc05430c679defc9cacc8e0ad23684",
-}
+SAMPLE_ROLES = (
+    "kick",
+    "kick_alt",
+    "snare",
+    "snare_alt",
+    "hat_closed",
+    "hat_open",
+    "tom_high",
+    "tom_low",
+    "darbuka",
+    "sub_c1",
+    "sub_g1",
+    "bass_a1",
+    "bass_e1",
+    "bass_e2",
+    "fuzz",
+    "brass_bb3",
+    "brass_f4",
+    "psaltery_d4",
+    "psaltery_d5",
+    "timpani",
+    "metal_big",
+    "metal_massive",
+    "metal_heavy",
+    "impact",
+    "thrum_texture",
+)
+
+
+def sample_role_ids() -> dict[str, str]:
+    try:
+        mapping = json.loads(os.environ.get("CINESCORE_RHYTHM_SAMPLE_ROLE_IDS", "{}"))
+    except json.JSONDecodeError as error:
+        raise RuntimeError("CINESCORE_RHYTHM_SAMPLE_ROLE_IDS must be a JSON object") from error
+    if not isinstance(mapping, dict) or any(not isinstance(mapping.get(role), str) or not mapping[role] for role in SAMPLE_ROLES):
+        missing = [role for role in SAMPLE_ROLES if not isinstance(mapping, dict) or not mapping.get(role)]
+        raise RuntimeError("Configure local sample IDs for roles: " + ", ".join(missing))
+    return {role: mapping[role] for role in SAMPLE_ROLES}
 
 DEMOS = {
     "A": {"name": "Distorted syncopation · 3+3+2", "core_bus": "demo-a-core", "layer_bus": "demo-a-layers"},
@@ -90,7 +101,7 @@ def catalog_rows() -> dict[str, dict]:
     db.row_factory = sqlite3.Row
     try:
         result = {}
-        for role, asset_id in SAMPLE_IDS.items():
+        for role, asset_id in sample_role_ids().items():
             row = db.execute("SELECT * FROM assets WHERE asset_id=?", (asset_id,)).fetchone()
             if row is None:
                 raise RuntimeError(f"Missing local sample {role}: {asset_id}")

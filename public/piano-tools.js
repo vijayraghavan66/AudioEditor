@@ -1,3 +1,5 @@
+import { selectSampleZone } from './engine.js';
+
 const pitchNames = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
 const scales = {
   Chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
@@ -33,7 +35,6 @@ function scaleForKey(key) {
   const scale = ['minor', 'min', 'm'].includes(mode?.toLowerCase()) ? 'Natural minor' : 'Major';
   return { root, scale };
 }
-
 async function audition(notes, track) {
   if (!notes.length) return;
   const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext;
@@ -43,7 +44,7 @@ async function audition(notes, track) {
   if (context.state !== 'running') await context.resume();
   const zones = track.sampleMap ?? [];
   const samples = track.instrument === 'sample' ? await Promise.all(notes.map(async note => {
-    const zone = zones.reduce((best, z) => !best || Math.abs(z.pitch - note.pitch) < Math.abs(best.pitch - note.pitch) ? z : best, null);
+    const zone = selectSampleZone(track, note);
     if (!zone) throw Error('This instrument has no sample for preview');
     const response = await fetch(`/api/assets/${encodeURIComponent(zone.asset)}`);
     if (!response.ok) throw Error('Sample unavailable. Re-import the original recording.');

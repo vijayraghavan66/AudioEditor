@@ -18,7 +18,8 @@ async function fixture() {
   await writeFile(join(root, 'keys.sfz'), `// minimal sample instrument
 <global> lokey=48 hikey=71
 <group> hikey=59
-<region> sample="Samples/low.wav" pitch_keycenter=48
+<region> sample="Samples/low.wav" pitch_keycenter=48 lovel=1 hivel=64 articulation=soft
+<region> sample="Samples/low.wav" pitch_keycenter=48 lovel=65 hivel=127 articulation=staccato
 <group> lokey=60 hikey=71
 <region> sample=Samples/high.wav key=66
 `);
@@ -30,7 +31,12 @@ test('prepares sample map and standard hash manifest from inherited SFZ regions'
   try {
     const prepared = await prepareSfzPack(root, 'keys.sfz', 'Recorded Keys');
     assert.equal(prepared.sources.length, 2);
-    assert.deepEqual(prepared.regions.map(({ low, high, root }) => [low, high, root]), [[48, 59, 48], [60, 71, 66]]);
+    assert.deepEqual(prepared.regions.map(({ low, high, root, velocityLow, velocityHigh, articulation }) => [low, high, root, velocityLow, velocityHigh, articulation]), [
+      [48, 59, 48, 0, .5, 'soft'], [48, 59, 48, .5079365079365079, 1, 'staccato'], [60, 71, 66, 0, 1, undefined],
+    ]);
+    assert.deepEqual(prepared.track.sampleMap.map(({pitch,lowPitch,highPitch,velocityLow,velocityHigh,articulation})=>[pitch,lowPitch,highPitch,velocityLow,velocityHigh,articulation]),[
+      [48,48,59,0,.5,'soft'],[48,48,59,.5079365079365079,1,'staccato'],[66,60,71,0,1,undefined],
+    ]);
     assert.deepEqual(prepared.track, { kind: 'midi', instrument: 'sample', sampleBank: 'Recorded Keys', sampleMap: prepared.bank['Recorded Keys'] });
     for (const source of prepared.sources) {
       assert.equal(source.sha256, createHash('sha256').update(samples.get(source.file)).digest('hex'));
@@ -54,8 +60,10 @@ test('rejects traversal, outside symlinks, duplicate roots and malformed maps', 
     await assert.rejects(prepareSfzPack(root, 'traversal.sfz', 'Bad'), /may not contain '\.\.'/);
     await writeFile(join(root, 'symlink.sfz'), '<region> sample=Samples/linked.wav key=60\n');
     await assert.rejects(prepareSfzPack(root, 'symlink.sfz', 'Bad'), /resolves outside the selected pack/);
-    await writeFile(join(root, 'duplicate.sfz'), '<region> sample=Samples/low.wav key=60\n<region> sample=Samples/high.wav key=60\n');
-    await assert.rejects(prepareSfzPack(root, 'duplicate.sfz', 'Bad'), /Multiple SFZ regions use root key 60/);
+    await writeFile(join(root, 'duplicate.sfz'), '<region> sample=Samples/low.wav key=60 lovel=1 hivel=90\n<region> sample=Samples/high.wav key=60 lovel=1 hivel=90\n');
+    await assert.rejects(prepareSfzPack(root, 'duplicate.sfz', 'Bad'), /same sample zone at root key 60/);
+    await writeFile(join(root, 'bad-velocity.sfz'), '<region> sample=Samples/low.wav key=60 lovel=100 hivel=20\n');
+    await assert.rejects(prepareSfzPack(root, 'bad-velocity.sfz', 'Bad'), /lovel above hivel/);
     await writeFile(join(root, 'missing.sfz'), '<region> key=60\n');
     await assert.rejects(prepareSfzPack(root, 'missing.sfz', 'Bad'), /has no sample=/);
   } finally {

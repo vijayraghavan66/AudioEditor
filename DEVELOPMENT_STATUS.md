@@ -1,29 +1,25 @@
-# Development status
+# CineScore development status
 
-The baseline contains multitrack audio/MIDI and mix editing, localhost project persistence and recovery, synchronized picture preview and cues, browser exports, and revision-safe CLI/MCP editing and export. The optional synthetic starter is not the original villain score. The original sources are not included.
+## AI-native Studio checkpoint
 
-## Branch and publication policy
+The current feature branch builds on the sample-intelligence foundation and adds a reviewable Music Director workflow, structured MIDI import, pluggable symbolic composition engines, and improved instrument/sample mapping.
 
-- `main` holds the published baseline. `develop` is the lead integrator's active branch.
-- Give each independent agent a scoped branch or isolated worktree off `develop`; agree on file ownership first. Agents hand back a diff or commit and tests. Only the lead integrator publishes integrated `develop` checkpoints.
-- Before each push: review the staged diff, check for secrets, personal paths, user data, binaries and license restrictions, and run relevant tests. Use descriptive commits. Update this status and the test report with meaningful milestones.
-- Fetch before integrating and push fast-forward updates only. If the remote has advanced, reconcile it without rewriting history. Never force-push.
-- Keep all real projects, generated media, downloads and runtime backups out of Git. Sample usage rights do not automatically grant redistribution rights; do not add third-party recordings or instrument banks to the repository.
+- The Music Director creates persistent, supervised composition tasks. Providers return bounded symbolic proposals; applying them requires explicit approval against the exact project revision.
+- The local sample browser supports explainable retrieval, instrument compatibility, A/B audition, production profiles, and explicit preference feedback.
+- Composition engines use a configurable adapter contract. External source code and model weights are not bundled.
+- MIDI import groups parts by program/channel. AI tools can remap existing MIDI tracks to registered local sample zones, including key ranges, velocity layers, and articulation labels.
+- Sample and instrument paths are configurable. Local catalogue identifiers and generated manifests are supplied at runtime and are not embedded in source.
 
-## Latest development checkpoint
+## Verification
 
-Added windowed arrangement rendering, shared decode caching, local sample search and preview, independent project heads, opt-in video proxies, offline loudness measurement and optional WAV/MP3 mastering. Subset SFZ onboarding is available via the CLI. Import-time and edit-time audio guardrails are documented in the architecture.
+`npm run test:unit`: **84 passed**. Focused API acceptance for supervised composition, synthetic sample intelligence, and MIDI import: **6 passed**. Python and JavaScript syntax checks and `git diff --check` passed. Full browser interaction could not be verified because Chrome is unavailable in the current runtime. External provider calls, a private sample catalogue, and local speaker playback were not tested.
 
-Audio-engine checkpoint `4bfcefd` adds short gain/pan/mute ramps, click-safe transport releases, clip-boundary fades, stable-ID decoder injection, and stale-decode repair fencing. Real DSP and cache-race regressions are covered. Full SFZ playback remains in progress; the current engine adapter does not claim that every library definition is playable.
+## Local setup
 
-### Earlier checkpoints
+Set `SAMPLE_CATALOGUE_ROOT` to the local samples directory when it is outside the checkout. Use `CINESCORE_INTELLIGENCE_DB` to choose the SQLite index location. Music-engine scripts accept local role-to-ID JSON through their documented environment variables. Keep those values, generated manifests, recordings, renders, project data, and credentials outside Git.
 
-The responsive UI checkpoint `480fc80` is integrated on `develop`. It keeps project actions grouped at compact widths, improves Inspector sizing, adds semantic workspace landmarks and a keyboard skip link, and preserves the existing editor selectors. The 1440×900 and 1024×768 browser checks passed.
+Run the studio with `npm start`, the CPU unit suite with `npm run test:unit`, and browser/API acceptance with `npm test` in an environment with a supported Chrome installation.
 
-Managed-media reads and source-delivery validation now reject damaged asset entries, including symlinks, with HTTP 422 and exact-file recovery guidance instead of an HTTP 500. Re-import uses the existing asset ID, so clips keep their references.
+## Branch safety
 
-Added opt-in acquisition and local registration of ten checksum-pinned CC0 starter recordings. The downloaded files stay outside Git; the 20–30 GB library is neither needed nor indexed by this feature.
-
-## Known limitations
-
-SoundFont and full SFZ playback are not implemented. Piano-roll interaction is not fully virtualized. The existing 90-second villain score could not be located and was not loaded or replaced. Headless Chrome measurements are not a 120 Hz, multi-hour leak, audio-device underrun, or attended speaker verification.
+Integrate feature work into `codex/cloud-ai-intelligence` and target pull request #1 at `develop`. Keep `main` and `develop` unchanged. Use fast-forward publication only; never force-push. Review all public changes for credentials, personal paths, private user data, binary assets, and license restrictions before publishing.

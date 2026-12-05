@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-LIBRARY = ROOT / "samples"
-CONCEPT_DIR = ROOT / "projects/villain-original/model-demos/six_concepts"
+LIBRARY = Path(os.environ.get("SAMPLE_CATALOGUE_ROOT", ROOT / "samples")).expanduser().resolve()
+CONCEPT_DIR = Path(os.environ.get("CINESCORE_CONCEPTS_DIR", ROOT / "projects/villain-original/model-demos/six_concepts")).expanduser().resolve()
 OUT_DIR = CONCEPT_DIR / "sample_enhanced"
 MANIFEST_PATH = CONCEPT_DIR / "six_concepts_manifest.json"
 RATE = 48_000
@@ -25,28 +25,40 @@ BEAT = 60.0 / 96.0
 
 # These IDs were resolved and verified against samples/catalog.sqlite. A1's stable
 # ID is deliberately looked up by filename at runtime to guard against stale notes.
-IDS = {
-    "kick": "smp_5b72cfcb0ae6c9facedfa94227787019ff4cc688",
-    "snare": "smp_0cae3f82281ced355ed26ebe6f71b90e6f8edf9c",
-    "hat": "smp_d90c8e9d81323d2d30faeb3a72372ed02f6d45d3",
-    "timpani": "smp_ce257351e97df71b0c302beebde3d14ce268e6de",
-    "darbuka": "smp_8706d6c994a37cd7fb8b2c9bb20f83d8042702f7",
-    "bass_a1": "smp_6f2c1b11d16a51adff0060cda66d01447b93dc6f",
-    "bass_c2": "smp_8e4fa733604abaaae8dc3c371eebccdc2cd96836",
-    "bass_e1": "smp_efe1659b64ade2123485260242c1c01eff39b853",
-    "bass_loop": "smp_b5611ab1d8f2776df1169cf5ab6c1c5d857e6b29",
-    "brass_bb3": "smp_1170cc4d9a70ab637e505ebd04528094d14271aa",
-    "brass_f4": "smp_6c8579d0ef90d2d1f555513432bcafc2b44ca9c3",
-    "psaltery_d4": "smp_c7da902f77a64d11710fd538794ff17823c0ded1",
-    "psaltery_d5": "smp_5ac8007c72e2db052fe1d2960f23f21e5e7929cc",
-    "synth_strings_e4": "smp_ef8a48bbf3b968e1037522d507c71dc1dbe89cf3",
-    "impact": "smp_88e6382f09a13cfa637279a6c5124d6079236774",
-    "riser": "smp_d9da6b7b28695ef60282b6f053ec47b9b36a8b89",
-    "metal_big": "smp_c76ed72f7b193e470a96b74042eefff8e3f7f42d",
-    "metal_massive": "smp_39d1d0181bc691962a0b7facf1317f9b5e662067",
-    "metal_heavy": "smp_1a68f4daa29bb9891b12aa500e4ed85d23d07baa",
-    "fuzz_texture": "smp_3ca445c374bc05430c679defc9cacc8e0ad23684",
-}
+SAMPLE_ROLES = (
+    "kick",
+    "snare",
+    "hat",
+    "timpani",
+    "darbuka",
+    "bass_a1",
+    "bass_c2",
+    "bass_e1",
+    "bass_loop",
+    "brass_bb3",
+    "brass_f4",
+    "psaltery_d4",
+    "psaltery_d5",
+    "synth_strings_e4",
+    "impact",
+    "riser",
+    "metal_big",
+    "metal_massive",
+    "metal_heavy",
+    "fuzz_texture",
+)
+
+
+def sample_role_ids():
+    try:
+        mapping = json.loads(os.environ.get("CINESCORE_LAYER_SAMPLE_IDS", "{}"))
+    except json.JSONDecodeError as error:
+        raise RuntimeError("CINESCORE_LAYER_SAMPLE_IDS must be a JSON object") from error
+    if not isinstance(mapping, dict) or any(not isinstance(mapping.get(role), str) or not mapping[role] for role in SAMPLE_ROLES):
+        missing = [role for role in SAMPLE_ROLES if not isinstance(mapping, dict) or not mapping.get(role)]
+        raise RuntimeError("Configure local sample IDs for roles: " + ", ".join(missing))
+    return {role: mapping[role] for role in SAMPLE_ROLES}
+
 
 def db_rows():
     db = sqlite3.connect(LIBRARY / "catalog.sqlite")
@@ -59,7 +71,7 @@ def db_rows():
 CAT = db_rows()
 
 def asset(key):
-    aid = IDS[key]
+    aid = sample_role_ids()[key]
     row = CAT.get(aid)
     if not row:
         raise RuntimeError(f"Sample ID not in local catalog: {key}={aid}")
@@ -225,7 +237,7 @@ def main():
     manifest=json.loads(MANIFEST_PATH.read_text())
     concepts=manifest.get("concepts",[])
     if "--validate" in sys.argv:
-        for key in IDS:
+        for key in SAMPLE_ROLES:
             row,path=asset(key)
             print(f"OK {key}: {row['asset_id']} {row['license']} {row['sha256']} {row['relative_path']}")
         print(f"ACE manifest currently has {len(concepts)} concept records.")
@@ -280,7 +292,7 @@ def main():
         (OUT_DIR/c["id"]/"provenance-and-qa.json").write_text(json.dumps(qa,indent=2,ensure_ascii=False)+"\n")
         results.append(qa)
         print(f"Rendered {c['id']}: {outfile} peak {qa['output_sample_peak_dbfs']:.2f} dBFS; added-layer RMS delta {qa['sample_to_ace_rms_delta_db']:.1f} dB")
-    (OUT_DIR/"six_concepts_sample_layer_summary.json").write_text(json.dumps({"sample_library":"local catalog.sqlite","license_filter":"CC0 only","samples":IDS,"concepts":results},indent=2,ensure_ascii=False)+"\n")
+    (OUT_DIR/"six_concepts_sample_layer_summary.json").write_text(json.dumps({"sample_library":"local catalog.sqlite","license_filter":"CC0 only","sample_roles":SAMPLE_ROLES,"concepts":results},indent=2,ensure_ascii=False)+"\n")
     return 0
 
 if __name__ == "__main__":
