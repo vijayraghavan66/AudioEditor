@@ -50,8 +50,9 @@ test('renders proposed timeline edits as readable actions with track names and m
     title: 'Add MIDI track: Impact', detail: 'Instrument: sawtooth',
   });
   assert.deepEqual(describeProposalOperation({ op: 'add_note', track: 'track-1', pitch: 43, start: 1.25, duration: 0.5, velocity: 0.7 }, trackNames), {
-    title: 'Add MIDI 43 note', detail: 'Low Strings · 1.25 s · 0.50 s · velocity 70%',
+    title: 'Add G2 · MIDI 43 note', detail: 'Low Strings · 1.25 s · 0.50 s · velocity 70%',
   });
+  assert.equal(describeProposalOperation({ op: 'add_note', pitch: 60 }).title, 'Add C4 · MIDI 60 note');
   assert.deepEqual(describeProposalOperation({ op: 'add_cue', name: 'Reveal', time: 8 }), {
     title: 'Add cue: Reveal', detail: 'At 8.00 s',
   });

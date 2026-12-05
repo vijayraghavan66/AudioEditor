@@ -64,13 +64,16 @@ export function sceneFromPrompt(prompt, project) {
 
 export function describeProposalOperation(operation, trackNames = new Map()) {
   const seconds = value => `${(Number(value) || 0).toFixed(2)} s`;
+  const pitchName = pitch => Number.isInteger(pitch) && pitch >= 0 && pitch <= 127
+    ? `${['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'][pitch % 12]}${Math.floor(pitch / 12) - 1} · MIDI ${pitch}`
+    : 'unknown pitch';
   switch (operation?.op) {
     case 'set_session':
       return { title: 'Set session', detail: [operation.bpm && `${operation.bpm} BPM`, operation.key, operation.duration && `${operation.duration} s`].filter(Boolean).join(' · ') };
     case 'add_track':
       return { title: `Add ${operation.kind === 'midi' ? 'MIDI ' : ''}track: ${operation.name || 'Untitled'}`, detail: operation.instrument ? `Instrument: ${operation.instrument}` : '' };
     case 'add_note':
-      return { title: `Add MIDI ${operation.pitch ?? '—'} note`, detail: `${trackNames.get(operation.track) ?? 'Track'} · ${seconds(operation.start)} · ${seconds(operation.duration)} · velocity ${Math.round((Number(operation.velocity) || 0) * 100)}%` };
+      return { title: `Add ${pitchName(operation.pitch)} note`, detail: `${trackNames.get(operation.track) ?? 'Track'} · ${seconds(operation.start)} · ${seconds(operation.duration)} · velocity ${Math.round((Number(operation.velocity) || 0) * 100)}%` };
     case 'add_cue':
       return { title: `Add cue: ${operation.name || 'Untitled'}`, detail: `At ${seconds(operation.time)}` };
     default:
