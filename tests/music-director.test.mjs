@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseIndianMusicContext, sceneFromPrompt } from '../public/music-director.js';
+import { describeProposalOperation, parseIndianMusicContext, sceneFromPrompt } from '../public/music-director.js';
 
 test('Music Director turns a scene prompt into a bounded deterministic brief', () => {
   const brief = sceneFromPrompt('Dark villain reveal, 96 BPM, D minor, 12 seconds with phrygian impact', {
@@ -39,4 +39,20 @@ test('does not infer unsupported, partial, or mismatched Indian contexts', () =>
   assert.equal(parseIndianMusicContext('Raga Mohanam, tala Teentaal'), null);
   assert.equal(parseIndianMusicContext('Carnatic raga Yaman, tala Adi'), null);
   assert.equal(sceneFromPrompt('A bright cue with tabla and sitar', {}).indianMusic, undefined);
+});
+
+test('renders proposed timeline edits as readable actions with track names and musical timing', () => {
+  const trackNames = new Map([['track-1', 'Low Strings']]);
+  assert.deepEqual(describeProposalOperation({ op: 'set_session', bpm: 96, key: 'D minor', duration: 12 }), {
+    title: 'Set session', detail: '96 BPM · D minor · 12 s',
+  });
+  assert.deepEqual(describeProposalOperation({ op: 'add_track', kind: 'midi', name: 'Impact', instrument: 'sawtooth' }), {
+    title: 'Add MIDI track: Impact', detail: 'Instrument: sawtooth',
+  });
+  assert.deepEqual(describeProposalOperation({ op: 'add_note', track: 'track-1', pitch: 43, start: 1.25, duration: 0.5, velocity: 0.7 }, trackNames), {
+    title: 'Add MIDI 43 note', detail: 'Low Strings · 1.25 s · 0.50 s · velocity 70%',
+  });
+  assert.deepEqual(describeProposalOperation({ op: 'add_cue', name: 'Reveal', time: 8 }), {
+    title: 'Add cue: Reveal', detail: 'At 8.00 s',
+  });
 });

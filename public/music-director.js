@@ -62,6 +62,22 @@ export function sceneFromPrompt(prompt, project) {
   };
 }
 
+export function describeProposalOperation(operation, trackNames = new Map()) {
+  const seconds = value => `${(Number(value) || 0).toFixed(2)} s`;
+  switch (operation?.op) {
+    case 'set_session':
+      return { title: 'Set session', detail: [operation.bpm && `${operation.bpm} BPM`, operation.key, operation.duration && `${operation.duration} s`].filter(Boolean).join(' · ') };
+    case 'add_track':
+      return { title: `Add ${operation.kind === 'midi' ? 'MIDI ' : ''}track: ${operation.name || 'Untitled'}`, detail: operation.instrument ? `Instrument: ${operation.instrument}` : '' };
+    case 'add_note':
+      return { title: `Add MIDI ${operation.pitch ?? '—'} note`, detail: `${trackNames.get(operation.track) ?? 'Track'} · ${seconds(operation.start)} · ${seconds(operation.duration)} · velocity ${Math.round((Number(operation.velocity) || 0) * 100)}%` };
+    case 'add_cue':
+      return { title: `Add cue: ${operation.name || 'Untitled'}`, detail: `At ${seconds(operation.time)}` };
+    default:
+      return { title: `Edit · ${(operation?.op ?? 'unknown').replaceAll('_', ' ')}`, detail: Object.entries(operation ?? {}).filter(([key]) => !['op', 'id'].includes(key)).map(([key, value]) => `${key}: ${typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)}`).join(' · ') };
+  }
+}
+
 function auth(token) {
   return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 }
@@ -109,11 +125,12 @@ export function mountMusicDirector({ el, api, token, revision, project, inform }
     else if (items.some(item => item.id === 'cinematic-reveal')) profile.value = 'cinematic-reveal';
   }
 
-  function drawOperations(parent, operations) {
+  function drawOperations(parent, operations, plan) {
     const list = el('ol', { class: 'director-operations', 'aria-label': 'Proposed timeline edits' });
+    const trackNames = new Map((plan?.tracks ?? []).map(track => [track.id, track.name]));
     for (const operation of operations.slice(0, 24)) {
-      const parts = Object.entries(operation).filter(([key]) => key !== 'op').map(([key, value]) => `${key}: ${typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)}`);
-      list.append(el('li', {}, el('code', { text: operation.op ?? 'edit' }), el('span', { text: parts.join(' · ') || 'No additional parameters' })));
+      const description = describeProposalOperation(operation, trackNames);
+      list.append(el('li', {}, el('strong', { text: description.title }), ...(description.detail ? [el('span', { text: description.detail })] : [])));
     }
     if (operations.length > 24) list.append(el('li', { class: 'director-more', text: `+ ${operations.length - 24} more operations` }));
     parent.append(list);
@@ -353,7 +370,7 @@ export function mountMusicDirector({ el, api, token, revision, project, inform }
         el('span', { class: 'revision-pill', text: `Based on r${variant.baseRevision}` }));
       operations = el('details', { class: 'director-change-list' },
         el('summary', { text: `Inspect ${variant.operations.length} proposed timeline edits` }));
-      drawOperations(operations, variant.operations);
+      drawOperations(operations, variant.operations, variant.plan);
     } else {
       summary = el('div', { class: 'director-plan-summary director-task-progress' },
         el('div', {}, el('span', { class: 'eyebrow', text: `VARIATION ${selected ? 'B' : 'A'} · ${variant.provider ?? 'deterministic-cpu'}` }),

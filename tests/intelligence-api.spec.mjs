@@ -1,7 +1,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { toneWav } from '../scripts/fixture.mjs';
+import { runTool } from '../scripts/control.mjs';
 
 const timeout = 10_000;
 async function token(request) {
@@ -76,4 +78,28 @@ test('local AI intelligence indexes synthetic audio, searches, plans, applies an
   } finally {
     await rm(sampleRoot, { recursive:true, force:true });
   }
+});
+
+test('structured MIDI transposition targets a phrase and rejects out-of-range edits atomically', async ({ request }) => {
+  const before = await (await request.get('/api/project', { timeout })).json();
+  const track = randomUUID();
+  const added = await runTool('apply_edits', { revision:before.revision, label:'Create transpose fixture', operations:[
+    { op:'add_track', id:track, name:'Phrase fixture', kind:'midi' },
+    { op:'add_note', track, pitch:60, start:0, duration:.5, velocity:.8 },
+    { op:'add_note', track, pitch:61, start:1, duration:.5, velocity:.8 },
+    { op:'add_note', track, pitch:126, start:2, duration:.5, velocity:.8 },
+  ] });
+  const transposed = await runTool('apply_edits', { revision:added.revision, label:'Transpose phrase', operations:[
+    { op:'transpose_notes', track, semitones:2, start:0, end:2 },
+  ] });
+  expect(transposed.revision).toBe(added.revision + 1);
+  const state = await (await request.get('/api/project', { timeout })).json();
+  const notes = state.project.tracks.find(item=>item.id===track).notes;
+  expect(notes.map(note=>note.pitch)).toEqual([62,63,126]);
+  await expect(runTool('apply_edits', { revision:state.revision, label:'Reject out-of-range transpose', operations:[
+    { op:'transpose_notes', track, semitones:2 },
+  ] })).rejects.toThrow(/outside pitches 0–127/);
+  const unchanged = await (await request.get('/api/project', { timeout })).json();
+  expect(unchanged.revision).toBe(state.revision);
+  expect(unchanged.project.tracks.find(item=>item.id===track).notes.map(note=>note.pitch)).toEqual([62,63,126]);
 });

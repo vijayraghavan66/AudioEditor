@@ -38,4 +38,6 @@ test('validates bounded search and scene-plan inputs before making local request
   assert.ok(instrumentEdit.properties.sampleMap.items.properties.articulation);
   const addNote=operations.find(operation=>operation.properties.op.const==='add_note');
   assert.ok(addNote.properties.articulation, 'AI can request note articulations');
+  const transpose=operations.find(operation=>operation.properties.op.const==='transpose_notes');
+  assert.ok(transpose.properties.semitones, 'AI can shift a MIDI phrase without rewriting every note');
 });

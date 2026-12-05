@@ -60,7 +60,7 @@ The stdio MCP exposes engine discovery and a persistent supervised task lifecycl
 4. `cancel_composition_task` or `retry_composition_task` controls generation.
 5. Audition the proposal in the Music Director. Call `approve_composition_task` only after explicit user approval and with the exact proposal revision.
 
-The existing structured edit tools continue to cover track creation, audio placement, MIDI note edits, mix controls, cues, loops, version history, profile feedback, sample retrieval, and render/evaluation operations. Engine output is never trusted to select arbitrary local paths or directly mutate a saved project.
+The existing structured edit tools continue to cover track creation, audio placement, MIDI note edits and bounded track/range transposition, mix controls, cues, loops, version history, profile feedback, sample retrieval, and render/evaluation operations. Range transposition selects MIDI notes whose onset is within `[start, end)` and rejects an edit if any resulting pitch would leave the MIDI range. Engine output is never trusted to select arbitrary local paths or directly mutate a saved project.
 
 ### Import generated MIDI and map local samples
 

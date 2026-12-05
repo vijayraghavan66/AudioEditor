@@ -19,6 +19,7 @@ const spec={
  remove_clip:obj({track:id,id}),
  add_note:obj({track:id,id,pitch,start:time,duration:length,velocity:num(0,1),articulation:queryText},['track','pitch','start','duration','velocity']),
  edit_note:obj({track:id,id,pitch,start:time,duration:length,velocity:num(0,1),articulation:queryText},['track','id']),
+ transpose_notes:obj({track:id,semitones:{...num(-48,48),type:'integer'},start:time,end:time},['track','semitones']),
  remove_note:obj({track:id,id}),
  add_cue:obj({id,name:str,time},['name','time']),
  set_loop:obj({start:time,end:time}),
@@ -51,7 +52,7 @@ export const tools=[
  {name:'adjust_production_preferences',description:'Apply explicit bounded preference feedback to a local production profile. Supported changes are more/less density and intensity; this changes future plans only.',inputSchema:obj({profileId:queryText,density:{enum:['more','less','increase','decrease']},intensity:{enum:['more','less','increase','decrease']}},['profileId']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
  {name:'search_musical_knowledge',description:'Retrieve indexed musical facts and notes by subject, kind, predicate or text.',inputSchema:obj({query:queryText,kind:queryText,subject:queryText,predicate:queryText,limit:{...num(1,100),type:'integer'}},[]),annotations:{readOnlyHint:true}},
  {name:'export_project',description:'Render the exact supplied revision using the studio audio engine. Saves a new file under the local exports folder; never overwrites an export. Requires local Google Chrome, and FFmpeg for MP3 or MP4.',inputSchema:obj({revision,format:{enum:['wav','mp3','stems','mp4','bundle']},range:{enum:['full','loop']},soundtrack:{enum:['music','source','combined']}},['revision','format']),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
- {name:'apply_edits',description:'Apply 1–512 operations atomically to the exact supplied revision. Committed changes appear in the browser and in Activity. On conflict, read the current project and ask or replan; do not blindly retry. Removals are non-destructive to source media; get user approval before removing clips or notes.',inputSchema:obj({revision,label:str,operations:{type:'array',minItems:1,maxItems:512,items:{oneOf:Object.entries(spec).map(([op,s])=>obj({op:{const:op},...s.properties},['op',...s.required]))}},allowRemoval:bool},['revision','label','operations']),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
+ {name:'apply_edits',description:'Apply 1–512 operations atomically to the exact supplied revision, including bounded MIDI transposition by track or note-onset time range. Committed changes appear in the browser and in Activity. On conflict, read the current project and ask or replan; do not blindly retry. Removals are non-destructive to source media; get user approval before removing clips or notes.',inputSchema:obj({revision,label:str,operations:{type:'array',minItems:1,maxItems:512,items:{oneOf:Object.entries(spec).map(([op,s])=>obj({op:{const:op},...s.properties},['op',...s.required]))}},allowRemoval:bool},['revision','label','operations']),annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}},
 ];
 function validate(value,s,path){
  const fail=()=>{throw Error(`Invalid ${path}`);};
@@ -96,6 +97,16 @@ function apply(project,operations,allowRemoval){
    case 'edit_clip':{const c=get(t.clips,id,'clip');Object.assign(c,fields);c.fadeIn=Math.min(c.fadeIn,c.duration);c.fadeOut=Math.min(c.fadeOut,c.duration);break;}
    case 'add_note':insert(t.notes,{id:nextId(),...fields});break;
    case 'edit_note':Object.assign(get(t.notes,id,'note'),fields);break;
+   case 'transpose_notes':{
+    const {semitones,start,end}=fields;
+    if(semitones===0)throw Error('Transpose amount must not be zero');
+    if((start===undefined)!==(end===undefined)||start!==undefined&&start>=end)throw Error('A note-selection range needs a start earlier than its end');
+    const notes=t.notes.filter(note=>start===undefined||(note.start>=start&&note.start<end));
+    if(!notes.length)throw Error('No MIDI notes match the transpose selection');
+    if(notes.some(note=>note.pitch+semitones<0||note.pitch+semitones>127))throw Error('Transpose would move a MIDI note outside pitches 0–127');
+    for(const note of notes)note.pitch+=semitones;
+    break;
+   }
    case 'remove_clip':case 'remove_note':{if(allowRemoval!==true)throw Error('Removal requires explicit allowRemoval after user approval');const items=isNote?t.notes:t.clips;items.splice(items.indexOf(get(items,id,isNote?'note':'clip')),1);break;}
    case 'add_cue':insert(project.markers,{id:nextId(),...fields});break;
    case 'set_loop':project.loop=fields;break;
