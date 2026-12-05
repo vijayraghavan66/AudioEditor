@@ -61,6 +61,21 @@ test('runs an external symbolic engine through its isolated adapter and keeps ou
   expect((await (await request.get('/api/project')).json()).revision).toBe(before.revision);
 });
 
+test('runs a configured local CLI through a supervised task and keeps the score review-only', async ({request}) => {
+  const provider=await (await request.get('/api/ai/provider')).json();
+  expect(provider.engines.some(engine=>engine.id==='fixture-cli'&&engine.configured)).toBeTruthy();
+  const before=await (await request.get('/api/project')).json();
+  const token=await sessionToken(request), headers={Authorization:`Bearer ${token}`};
+  const response=await request.post('/api/ai/tasks',{headers,data:{provider:'fixture-cli',brief:{title:'CLI Adapter QA',duration:4,bpm:96},seed:9}});
+  expect(response.status()).toBe(202);
+  const task=await response.json();
+  await expect.poll(async()=> (await (await request.get(`/api/ai/tasks/${task.id}`)).json()).status).toBe('review');
+  const proposal=await (await request.get(`/api/ai/tasks/${task.id}`)).json();
+  expect(proposal.provider).toBe('fixture-cli');
+  expect(proposal.proposal.plan.tracks.find(track=>track.role==='motif').notes.some(note=>note.pitch===69)).toBeTruthy();
+  expect((await (await request.get('/api/project')).json()).revision).toBe(before.revision);
+});
+
 test('rejects a supervised proposal if the project changed while it was being reviewed', async ({request}) => {
   const token=await sessionToken(request), headers={Authorization:`Bearer ${token}`};
   const before=await (await request.get('/api/project')).json();
