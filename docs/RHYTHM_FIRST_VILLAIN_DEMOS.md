@@ -32,13 +32,15 @@ python scripts/music_engine/create_rhythm_first_project.py --skip-project
 
 The sub is low-passed at 90 Hz, the midbass is filtered from 90–750 Hz and kick-triggered ducking is applied to both bass lanes. The 8-bar core begins with drums and bass only; hook and cinematic hits enter later. Final-bar velocity thinning and event-local drop-entry trims protect the hottest stacked transients without changing the master level.
 
-Current full previews are in `projects/villain-original/rhythm_first/exports/` and the aligned full-stem archives sit beside them. The full mix exports were rendered from the CineScore project at revisions 51–53 and the project audition state was restored afterwards at revision 54. FFmpeg EBU R128 measurements:
+Current full previews are in `projects/villain-original/rhythm_first/exports/` and the aligned full-stem archives sit beside them. Demo A was refreshed at revision 56 after the localized repeated-hit trim; B and C were rendered at revisions 52–53. The project audition state was restored afterwards at revision 57. FFmpeg EBU R128 measurements:
 
 | Demo | Integrated loudness | LRA | True peak | Clipped samples |
 |---|---:|---:|---:|---:|
-| A | −15.6 LUFS | 2.1 LU | −1.0 dBTP | 0 |
+| A | −15.6 LUFS | 2.1 LU | −1.2 dBTP | 0 |
 | B | −15.6 LUFS | 1.7 LU | −1.9 dBTP | 0 |
 | C | −16.2 LUFS | 3.9 LU | −1.6 dBTP | 0 |
+
+Fresh full-stem checks show the kick concentrated around 60–120 Hz (about 94% of its band energy) and sub concentrated below 60 Hz (about 64–66%, with 5% in the kick band). Midbass still overlaps the kick band (about 74%); brief kick-triggered ducking keeps its post-kick window roughly 9 dB below the kick. These are useful mix diagnostics, not proof that the low end feels right on every playback system. Demo A received additional event-local trimming after its repeated earlier drop stack proved louder than the final-bar hit.
 
 These are signal checks, not a score for musical quality. Transient peaks and low-frequency overlap must also be judged from the current stem archive; do not infer that a mix sounds compelling from loudness or peak numbers. The 8-bar core WAVs remain available separately, so drums and bass can be auditioned before the later melodic/cinematic layers.
 

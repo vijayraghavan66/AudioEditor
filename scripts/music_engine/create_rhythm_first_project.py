@@ -391,13 +391,13 @@ def main() -> None:
     # Shape the actual loudest drop-entry stacks per groove. This is an event-local
     # headroom adjustment, not a master-level change; bass and motif entries remain
     # rhythmically aligned with the kick.
-    peak_event_times={"A":final_bar_start+6*STEP_SEC,"B":final_bar_start+4*STEP_SEC,"C":final_bar_start}
-    for demo, event_time in peak_event_times.items():
+    peak_event_times={"A":[12*BAR_SEC+6*STEP_SEC,final_bar_start+6*STEP_SEC],"B":[final_bar_start+4*STEP_SEC],"C":[final_bar_start]}
+    for demo, event_times in peak_event_times.items():
         for track in tracks:
             if not track["id"].startswith(f"rhythm-{demo.lower()}-") or track["kind"]!="midi": continue
             if track["id"].endswith(("-kick","-snare","-sub_bass","-hook")):
                 for note in track["notes"]:
-                    if abs(note["start"]-event_time)<.001:
+                    if any(abs(note["start"]-event_time)<.001 for event_time in event_times):
                         note["velocity"]*=.88
 
     for demo in DEMOS:
@@ -414,7 +414,7 @@ def main() -> None:
         "authoring":"Sample-based MIDI arrangements from separate drum, bass, motif and arrangement subagents; no foundation-model audio generation.",
         "sample_assignments":{key:{k:row.get(k) for k in ("asset_id","relative_path","sha256","license","sample_pack","attribution","source_url")} for key,row in rows.items()},
         "demos":{d:{"tracks":{t["id"]:t["name"] for t in tracks if t["id"].startswith(f"rhythm-{d.lower()}-")},"groups":track_groups[d]} for d in DEMOS},
-        "mixing_plan":{"kick_gain":.92,"snare_gain":.82,"hat_gain":.46,"toms_percussion_gain":.56,"sub_gain":1.20,"midbass_gain":.70,"sub_sidechain_amount":.48,"midbass_sidechain_amount":.25,"sub_lowpass_hz":90,"midbass_highpass_hz":90,"midbass_lowpass_hz":750,"core_bus_compressor":{"threshold_db":-10,"ratio":2.2,"attack_seconds":.006,"release_seconds":.12},"final_bar_last_beat_velocity_scale":.75,"drop_entry_event_scales":{"A":{"bar":16,"sixteenth_step":6,"scale":.88},"B":{"bar":16,"sixteenth_step":4,"scale":.88},"C":{"bar":16,"sixteenth_step":0,"scale":.88}},"master_gain":.89},
+        "mixing_plan":{"kick_gain":.92,"snare_gain":.82,"hat_gain":.46,"toms_percussion_gain":.56,"sub_gain":1.20,"midbass_gain":.70,"sub_sidechain_amount":.48,"midbass_sidechain_amount":.25,"sub_lowpass_hz":90,"midbass_highpass_hz":90,"midbass_lowpass_hz":750,"core_bus_compressor":{"threshold_db":-10,"ratio":2.2,"attack_seconds":.006,"release_seconds":.12},"final_bar_last_beat_velocity_scale":.75,"drop_entry_event_scales":{"A":[{"bar":13,"sixteenth_step":6,"scale":.88},{"bar":16,"sixteenth_step":6,"scale":.88}],"B":{"bar":16,"sixteenth_step":4,"scale":.88},"C":{"bar":16,"sixteenth_step":0,"scale":.88}},"master_gain":.89},
     }
     (out/"production_manifest.json").write_text(json.dumps(provenance,indent=2,ensure_ascii=False)+"\n")
     if args.skip_project:
