@@ -41,7 +41,7 @@ export function createChatStore(db, { now = () => new Date().toISOString() } = {
     db.prepare('INSERT INTO conversation_message (id,conversation_id,role,text,asset_ids_json,task_id,created_at) VALUES (?,?,?,?,?,?,?)')
       .run(id, conversationId, role, text, JSON.stringify(assetIds), taskId, createdAt);
     const title = convo.title === 'New conversation' && role === 'user'
-      ? (text.trim().slice(0, 80) || (assetIds.length ? 'Score a video scene' : 'New conversation')) : convo.title;
+      ? ((text.trim().replace(/\s+/g,' ').split(/(?<=[.!?])\s+/)[0] ?? '').slice(0, 72).trim() || (assetIds.length ? 'Score a video scene' : 'New conversation')) : convo.title;
     db.prepare('UPDATE conversation SET title=?,updated_at=? WHERE id=?').run(title, createdAt, conversationId);
     return { id, conversationId, role, text, assetIds, taskId, createdAt };
   }

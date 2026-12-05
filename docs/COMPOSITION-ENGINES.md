@@ -50,6 +50,27 @@ The bridge owns engine-specific prompt formatting, MIDI decoding, and normalizat
 
 CineScore does not download or bundle these engines or their weights. The user configures and installs a compatible local adapter. An engine missing from the configuration is not shown in the Music Director selector. The deterministic CPU director remains available without optional models.
 
+### Film-scoring provider selection
+
+The video task uses the same local adapter registry. Select an installed engine by setting `CINESCORE_FILM_COMPOSER` to its registered ID; the chat API may also pass a `composer` ID. An external Z.ai/ZCode call is included only when that task has explicit external-processing consent. Local engines receive the brief and symbolic draft, not the uploaded media. Every response passes the bounded editable-plan validator. Unknown or unavailable providers fail with a task error rather than silently claiming another engine ran.
+
+```sh
+export CINESCORE_COMPOSITION_ENGINE_COMMANDS='{"beatflow":{"command":"python3","args":["./adapters/beatflow_bridge.py"],"cwd":"./engines/beatflow","name":"BeatFlow Skill","capabilities":["compose","symbolic-notes"]}}'
+export CINESCORE_FILM_COMPOSER=beatflow
+```
+
+BeatFlow Skill is licensed GPL-3.0-only and invokes a Python DSL/MIDI workflow. CineScore does not vendor its source. Install and run it separately, then use a small, user-configured bridge that emits the adapter JSON contract above. For Muser, configure an adapter around its installed CLI/library and normalize its structured composition into separate note tracks. Its section and automation metadata can be retained by a richer adapter; the generic note adapter only promises the normalized symbolic-note fields. These choices remain configuration, not a permanent default.
+
+### Optional local production renderer
+
+The composition provider and audio renderer are separate adapters. Without a renderer module the preview uses the lightweight CPU oscillator renderer and labels that limitation. To render with a local sample-backed or DAW-quality engine, configure `CINESCORE_FILM_RENDERER_MODULE` with a trusted module path relative to the CineScore working directory:
+
+```sh
+export CINESCORE_FILM_RENDERER_MODULE=./adapters/local-renderer.mjs
+```
+
+The module exports `createRenderer({ sampleCatalogueRoot, assetDirectory })` or a renderer object as its default export. `render(plan, { signal, onProgress, sampleCatalogueRoot, assetDirectory })` returns `{ audio: Uint8Array, durationSeconds, sampleRate, rms, peak, renderer, limitations }`; `audio` must be bounded WAV bytes. The renderer runs locally in the server process and may use the configured library paths. Treat it as trusted code. Mapped registered samples are applied to the editable plan before the initial render; revisions use the same renderer and mapping-bearing plan.
+
 ## Structured tools
 
 The stdio MCP exposes engine discovery and a persistent supervised task lifecycle:

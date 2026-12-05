@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { chromiumLaunchOptions } from './chromium-launch.mjs';
 
 const defaultOutput = fileURLToPath(new URL('../../exports/', import.meta.url));
 let running = false;
@@ -11,8 +12,8 @@ export async function renderRevision(origin, args, output = defaultOutput) {
   running = true;
   let browser, dest, complete = false, timer;
   try {
-    try { browser = await chromium.launch({ channel: 'chrome', headless: true, timeout: 15_000 }); }
-    catch (error) { throw Error('Could not launch Google Chrome for offline export. Check that Chrome is installed.', { cause: error }); }
+    try { browser = await chromium.launch({ ...chromiumLaunchOptions(), headless: true, timeout: 15_000 }); }
+    catch (error) { throw Error('Could not launch Chromium for offline export. Set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH or CHROME_PATH, configure CINESCORE_BROWSER_CHANNEL, or install the Playwright Chromium browser.', { cause: error }); }
     const page = await browser.newPage({ acceptDownloads: true });
     await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await page.goto(`${origin}/render.html`, { timeout: 15_000 });

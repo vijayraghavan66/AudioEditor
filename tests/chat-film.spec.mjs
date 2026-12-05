@@ -33,7 +33,8 @@ test('Chat uploads a synthetic film scene, detects a cut, composes an editable c
     expect(conversationResponse.status()).toBe(201);const conversation=(await conversationResponse.json()).conversation;
     const upload=await request.post('/api/assets',{headers:{...headers,'Content-Type':'video/mp4','X-Filename':'known-cues.mp4'},data:fixture.bytes});
     expect(upload.status()).toBe(201);const asset=await upload.json();
-    const send=await request.post(`/api/conversations/${conversation.id}/messages`,{headers,data:{text:'Make a Tamil mass BGM with heavy bass and powerful drums',assetIds:[asset.id],allowExternalProcessing:false,idempotencyKey:'known-cue-task'}});
+    const referenceUpload=await request.post('/api/assets',{headers:{...headers,'Content-Type':'audio/wav','X-Filename':'reference-groove.wav'},data:toneWav(82,.8,.25,16000)});expect(referenceUpload.status()).toBe(201);const reference=await referenceUpload.json();
+    const send=await request.post(`/api/conversations/${conversation.id}/messages`,{headers,data:{text:'Make a Tamil mass BGM with heavy bass and powerful drums',assetIds:[asset.id,reference.id],composer:'fixture-engine',allowExternalProcessing:false,idempotencyKey:'known-cue-task'}});
     expect(send.status()).toBe(202);const {task}=await send.json();let result=await waitForTask(request,task.id);
     expect(result.result.video.metadata.durationSeconds).toBeCloseTo(2,1);
     expect(result.result.video.scenes.length).toBeGreaterThanOrEqual(2);
@@ -47,6 +48,10 @@ test('Chat uploads a synthetic film scene, detects a cut, composes an editable c
       expect(result.result.cueSheet.cues.some(cue=>cue.source==='scene-boundary-heuristic')).toBeTruthy();
     }
     expect(result.result.composition.plan.tracks.length).toBeGreaterThan(0);
+    expect(result.result.composition.provider).toBe('fixture-engine');
+    if(process.env.CINESCORE_QA_SAMPLE_FIXTURE==='1')expect(result.result.composition.plan.tracks.some(track=>track.instrument==='sample'&&track.sampleMap?.length),'automatic registered sample mapping').toBeTruthy();
+    expect(result.result.referenceAudioAnalysis[0].status).toBe('analyzed');
+    expect(result.result.composition.plan.brief.description).toMatch(/do not reproduce its melody or recording/i);
     let mappedTrack=null;
     if(process.env.CINESCORE_QA_SAMPLE_FIXTURE==='1'){
       mappedTrack=result.result.sampleMappings.find(mapping=>mapping.recommendations.length>0);
@@ -55,6 +60,7 @@ test('Chat uploads a synthetic film scene, detects a cut, composes an editable c
       const mapped=await request.post(`/api/film/tasks/${task.id}/map-sample`,{headers,data:{trackId:mappedTrack.trackId,contentId:recommendation.contentId}});
       expect(mapped.ok()).toBeTruthy();result=(await mapped.json()).task;
       expect(result.result.composition.plan.tracks.find(track=>track.id===mappedTrack.trackId).sampleMap[0].asset).toMatch(/^[a-f0-9]{64}$/);
+      expect(result.result.preview.renderer).toBe('Synthetic QA WAV renderer');
     }
     const wav=await request.get(`/api/film/tasks/${task.id}/preview.wav`);expect(wav.ok()).toBeTruthy();expect((await wav.body()).subarray(0,4).toString()).toBe('RIFF');
     const midi=await request.get(`/api/film/tasks/${task.id}/score.mid`);expect(midi.ok()).toBeTruthy();expect((await midi.body()).subarray(0,4).toString()).toBe('MThd');
@@ -62,8 +68,11 @@ test('Chat uploads a synthetic film scene, detects a cut, composes an editable c
     const cueSave=await request.post(`/api/film/tasks/${task.id}/cues`,{headers,data:{cues:correctedCues}});expect(cueSave.ok()).toBeTruthy();
     result=await (await request.get(`/api/film/tasks/${task.id}`)).json();expect(result.result.cueSheet.cues[0].title).toBe('Corrected scene opening');
     const applied=await request.post(`/api/film/tasks/${task.id}/apply`,{headers,data:{approved:true,revision:result.result.baseRevision}});
-    expect(applied.ok()).toBeTruthy();
-    if(mappedTrack)expect((await applied.json()).project.project.tracks.find(track=>track.id===mappedTrack.trackId).sampleMap).toHaveLength(1);
+    expect(applied.ok()).toBeTruthy();const appliedResult=await applied.json();expect(appliedResult.project.project.video.asset).toBe(asset.id);
+    if(mappedTrack)expect(appliedResult.project.project.tracks.find(track=>track.id===mappedTrack.trackId).sampleMap).toHaveLength(1);
+    const mp3=await request.post(`/api/film/tasks/${task.id}/export`,{headers,data:{format:'mp3'}});expect(mp3.ok()).toBeTruthy();expect((await mp3.body()).length).toBeGreaterThan(256);
+    const scoredVideo=await request.post(`/api/film/tasks/${task.id}/export`,{headers,data:{format:'mp4'}});expect(scoredVideo.ok()).toBeTruthy();expect((await scoredVideo.body()).subarray(4,8).toString()).toBe('ftyp');
+    const stems=await request.post(`/api/film/tasks/${task.id}/export`,{headers,data:{format:'stems'}});expect(stems.ok()).toBeTruthy();expect((await stems.body()).subarray(0,2).toString()).toBe('PK');
     const loaded=await (await request.get(`/api/conversations/${conversation.id}`)).json();
     expect(loaded.messages.some(message=>message.role==='assistant'&&message.artifact?.audioUrl)).toBeTruthy();
     expect(loaded.conversation.projectId).toBeTruthy();

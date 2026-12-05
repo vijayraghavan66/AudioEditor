@@ -74,6 +74,7 @@ export function createFilmTaskRunner({ db, analyze, now = () => new Date().toISO
           .run(now(), row.id);
       } else {
         console.error(`[film-task] analysis failed (${error?.name ?? 'Error'})`);
+        if(process.env.CINESCORE_DEBUG_FILM==='1')console.error(String(error?.stack??error).slice(0,4000));
         db.prepare("UPDATE film_task SET status='failed', phase='failed', updated_at=?, error=? WHERE id=? AND status='running'")
           .run(now(), safeError, row.id);
       }

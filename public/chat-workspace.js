@@ -7,6 +7,28 @@ const formatTime = (seconds) => {
   return `${minutes}:${String(Math.floor(value % 60)).padStart(2, "0")}`;
 };
 
+export function classifyChatFile(file) {
+  const type=String(file?.type??'').toLowerCase(),name=String(file?.name??'').toLowerCase();
+  if(type.startsWith('video/')||/\.(mp4|mov|m4v|webm|mkv)$/.test(name))return 'video';
+  if(type.startsWith('audio/')||/\.(wav|mp3|m4a|aac|flac|ogg|opus|aiff?)$/.test(name))return 'audio';
+  if(/\.(mid|midi)$/.test(name)||type==='audio/midi')return 'midi';
+  return null;
+}
+
+export function taskProgressPercent(task) {
+  const raw=task?.progress;
+  const value=typeof raw==='number'?raw:(Number(raw?.percent??raw?.percentage??(Number.isFinite(raw?.completed)?raw.completed*100:NaN)));
+  if(!Number.isFinite(value))return 0;
+  return Math.max(0,Math.min(100,value<=1?value*100:value));
+}
+
+export function suggestedConversationTitle(text='') {
+  const normalized=String(text).replace(/\s+/g,' ').trim();
+  if(!normalized)return 'New composition';
+  const sentence=normalized.split(/(?<=[.!?])\s+/)[0].replace(/[.!?]+$/,'').trim();
+  return sentence.length>44?`${sentence.slice(0,41).trimEnd()}…`:sentence;
+}
+
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -63,6 +85,7 @@ function artifactCard(item, callbacks) {
     const knownRms=variants.map(version=>version.rms).filter(value=>Number.isFinite(value)&&value>0);
     const referenceRms=knownRms.length?Math.exp(knownRms.reduce((sum,value)=>sum+Math.log(value),0)/knownRms.length):null;
     const scoreLevel=()=>{const match=selectedRms&&referenceRms?Math.max(.25,Math.min(4,referenceRms/selectedRms)):1;return Math.max(0,Math.min(1,Number(scoreVolume.value)*match));};
+    if(score)score.volume=scoreLevel();
     scoreVolume.addEventListener("input", () => { if (score) score.volume = scoreLevel(); });
     card.__scoreVersion=version=>{
       if(!score||!version.audioUrl)return;const wasPlaying=!score.paused;
@@ -116,6 +139,10 @@ function artifactCard(item, callbacks) {
     actions.append(studio);
   }
   for (const output of item.exports || []) {
+    if(output.method==='film-task-export'){
+      const button=element('button','chat-button chat-button--small',output.label||`Download ${output.format||'audio'}`);button.type='button';
+      button.addEventListener('click',async()=>{const label=button.textContent;button.disabled=true;button.textContent='Rendering…';try{await callbacks.onExport?.({taskId:item.taskId,format:output.format,mode:output.mode??'music',filename:output.filename});}finally{button.disabled=false;button.textContent=label;}});actions.append(button);continue;
+    }
     if (!output.url) continue;
     const link = element("a", "chat-button chat-button--small", output.label || `Download ${output.format || "audio"}`);
     link.href = output.url; link.download = output.filename || "";
@@ -130,7 +157,7 @@ export function mountChatWorkspace(container, { api, onOpenStudio, onExport, onC
   if (!container || !api) throw new TypeError("A container and chat API adapter are required");
   const callbacks = { onOpenStudio, onExport, onSelectVersion, onApplyScore,
     onMapSample:async selection=>{try{await api.mapSample?.(selection.taskId,selection.trackId,selection.contentId);if(state.conversationId)await openConversation(state.conversationId);}catch(error){const note=element("span","chat-muted",error.message);container.append(note);}} };
-  const state = { conversations: [], conversationId: null, messages: [], files: [], task: null, unsubscribe: null };
+  const state = { conversations: [], conversationId: null, messages: [], files: [], task: null, unsubscribe: null, previewUrls:new WeakMap(), displayedTaskMessages:new Set() };
   container.replaceChildren();
   container.classList.add("chat-workspace");
   const sidebar = element("aside", "chat-sidebar");
@@ -225,8 +252,18 @@ export function mountChatWorkspace(container, { api, onOpenStudio, onExport, onC
   const renderFiles = () => {
     attachmentTray.replaceChildren();
     state.files.forEach((file, index) => {
-      const chip = element("span", "chat-file-chip", `${file.type.startsWith("video/") ? "▣" : "♫"} ${file.name}`);
-      const remove = element("button", "chat-file-remove", "×"); remove.type = "button"; remove.setAttribute("aria-label", `Remove ${file.name}`); remove.addEventListener("click", () => { state.files.splice(index, 1); renderFiles(); }); chip.append(remove); attachmentTray.append(chip);
+      const kind=classifyChatFile(file),chip = element("div", "chat-file-chip");
+      const heading=element('div','chat-file-chip__heading',`${kind==='video'?'▣':kind==='audio'?'♫':'▤'} ${file.name}`);
+      const remove = element("button", "chat-file-remove", "×"); remove.type = "button"; remove.setAttribute("aria-label", `Remove ${file.name}`); remove.addEventListener("click", () => { const [removed]=state.files.splice(index, 1);const url=state.previewUrls.get(removed);if(url)URL.revokeObjectURL(url);state.previewUrls.delete(removed);renderFiles(); });
+      chip.append(heading,remove);
+      if(kind==='video'||kind==='audio'){
+        let url=state.previewUrls.get(file);if(!url){url=URL.createObjectURL(file);state.previewUrls.set(file,url);}
+        const preview=element(kind==='video'?'video':'audio','chat-upload-preview');preview.src=url;preview.preload='metadata';
+        if(kind==='video'){preview.muted=true;preview.playsInline=true;preview.controls=true;preview.setAttribute('aria-label',`Preview ${file.name}`);}
+        else {preview.controls=true;preview.setAttribute('aria-label',`Preview ${file.name}`);}
+        chip.append(preview);
+      }
+      attachmentTray.append(chip);
     });
     attachmentTray.hidden = !state.files.length;
   };
@@ -236,7 +273,7 @@ export function mountChatWorkspace(container, { api, onOpenStudio, onExport, onC
     progressRegion.hidden = false; progressRegion.replaceChildren();
     const title = element("strong", "", task.title || task.stageLabel || "Working on your score");
     const detail = element("span", "chat-muted", task.message || task.stage || task.status || "Task update");
-    const progress = element("progress", "chat-progress__bar"); progress.max = 100; progress.value = Number.isFinite(task.progress) ? task.progress : 0;
+    const progress = element("progress", "chat-progress__bar"); progress.max = 100; progress.value = taskProgressPercent(task);
     const header = element("div", "chat-progress__header"); header.append(title, element("span", "chat-muted", `${Math.round(progress.value)}%`));
     progressRegion.append(header, progress, detail);
     if (["queued", "running", "cancelling"].includes(task.status) && api.cancelTask) {
@@ -248,6 +285,13 @@ export function mountChatWorkspace(container, { api, onOpenStudio, onExport, onC
     const loaded = await api.loadConversation(id);
     const conversation = loaded.conversation || loaded;
     state.conversationId = conversation.id || id; state.messages = loaded.messages || conversation.messages || [];
+    state.displayedTaskMessages=new Set(state.messages.filter(message=>message.taskId&&message.role==='assistant').map(message=>message.taskId));
+    const known=state.conversations.find(item=>item.id===state.conversationId);
+    if(known&&conversation.title)known.title=conversation.title;
+    if(known&&(!known.title||known.title==='New composition')){
+      const firstPrompt=state.messages.find(message=>message.role==='user'&&message.text)?.text;
+      if(firstPrompt)known.title=suggestedConversationTitle(firstPrompt);
+    }
     state.task = loaded.task || (loaded.tasks || []).find((task) => ["queued", "running", "cancelling"].includes(task.status)) || null;
     renderConversations(); renderMessages(); renderTask(state.task); onConversationChange?.(conversation.id);
     state.unsubscribe = api.subscribe?.(state.conversationId, (event) => {
@@ -255,20 +299,42 @@ export function mountChatWorkspace(container, { api, onOpenStudio, onExport, onC
         const task = event.task || event;
         renderTask(task);
         const result = task.result;
-        if (task.status === "completed" && result?.message) { state.messages.push(result.message); renderMessages(); }
+        if (task.status === "completed" && result?.message&&!state.displayedTaskMessages.has(task.id)) { state.displayedTaskMessages.add(task.id);state.messages.push({...result.message,taskId:task.id}); renderMessages(); }
         else if (task.status === "completed" && (result?.artifact || result?.cueSheet || result?.text)) {
-          state.messages.push({ role: "assistant", text: result.text || "Your scene analysis and score are ready.", artifact: result.artifact, cueSheet: result.cueSheet }); renderMessages();
+          if(!state.displayedTaskMessages.has(task.id)){state.displayedTaskMessages.add(task.id);state.messages.push({ role: "assistant",taskId:task.id,text: result.text || "Your scene analysis and score are ready.", artifact: result.artifact, cueSheet: result.cueSheet }); renderMessages();}
         }
       }
-      if (event.type === "message" && event.message) { state.messages.push(event.message); renderMessages(); }
-      if (event.type === "artifact" && event.message) { state.messages.push(event.message); renderMessages(); }
+      if ((event.type === "artifact" || event.type === "message") && event.message) {
+        const message=event.message;
+        if(message.role==='assistant'&&message.taskId&&state.displayedTaskMessages.has(message.taskId))return;
+        if(message.role==='assistant'&&message.taskId)state.displayedTaskMessages.add(message.taskId);
+        state.messages.push(message); renderMessages();
+      }
     }) || null;
   }
   create.addEventListener("click", async () => {
     const created = await api.createConversation(); const conversation = created.conversation || created;
     state.conversations.unshift(conversation); await openConversation(conversation.id);
   });
-  fileInput.addEventListener("change", () => { state.files.push(...Array.from(fileInput.files || [])); fileInput.value = ""; renderFiles(); });
+  const addFiles=(incoming)=>{
+    const rejected=[],accepted=[];
+    for(const file of incoming){
+      if(!classifyChatFile(file)){rejected.push(file.name);continue;}
+      if(file.size>512*1024*1024){rejected.push(`${file.name} (over 512 MB)`);continue;}
+      if(state.files.length>=8){rejected.push(`${file.name} (8 attachments max)`);continue;}
+      if(state.files.some(item=>item.name===file.name&&item.size===file.size&&item.lastModified===file.lastModified))continue;
+      state.files.push(file);accepted.push(file);
+    }
+    renderFiles();
+    if(rejected.length){const note=element('span','chat-muted',`Could not add ${rejected.slice(0,3).join(', ')}${rejected.length>3?' and more':''}. Add video, audio, or MIDI files up to 512 MB each.`);attachmentTray.append(note);attachmentTray.hidden=false;}
+    return accepted;
+  };
+  fileInput.addEventListener("change", () => { addFiles(Array.from(fileInput.files || [])); fileInput.value = ""; });
+  let dragDepth=0;
+  main.addEventListener('dragenter',event=>{if(!event.dataTransfer?.types?.includes('Files'))return;event.preventDefault();dragDepth++;composerWrap.classList.add('is-drop-target');});
+  main.addEventListener('dragover',event=>{if(event.dataTransfer?.types?.includes('Files'))event.preventDefault();});
+  main.addEventListener('dragleave',event=>{if(!event.dataTransfer?.types?.includes('Files'))return;dragDepth=Math.max(0,dragDepth-1);if(!dragDepth)composerWrap.classList.remove('is-drop-target');});
+  main.addEventListener('drop',event=>{if(!event.dataTransfer?.files?.length)return;event.preventDefault();dragDepth=0;composerWrap.classList.remove('is-drop-target');addFiles(Array.from(event.dataTransfer.files));});
   composer.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); composerBox.requestSubmit(); } });
   composerBox.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -277,28 +343,36 @@ export function mountChatWorkspace(container, { api, onOpenStudio, onExport, onC
     if (!state.conversationId) {
       const created = await api.createConversation(); const conversation = created.conversation || created; state.conversations.unshift(conversation); state.conversationId = conversation.id; renderConversations(); onConversationChange?.(conversation.id);
     }
-    const files = state.files.splice(0); composer.value = ""; renderFiles();
-    const userMessage = { role: "user", text, attachments: files.map((file) => ({ name: file.name, kind: file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "midi" })) };
-    state.messages.push(userMessage); renderMessages(); send.disabled = true;
+    const files = [...state.files];
+    const userMessage = { role: "user", text, attachments: files.map((file) => ({ name: file.name, kind: classifyChatFile(file) })) };
+    const conversation=state.conversations.find(item=>item.id===state.conversationId);
+    if(conversation&&(!conversation.title||conversation.title==='New composition')&&text){conversation.title=suggestedConversationTitle(text);renderConversations();}
+    state.messages.push(userMessage); renderMessages(); send.disabled = true;attach.disabled=true;composer.disabled=true;
     try {
       const assetIds = [];
-      for (const file of files) {
+      for (const [index,file] of files.entries()) {
+        renderTask({status:'running',progress:0,title:'Adding your media',message:`Uploading ${file.name} · ${index+1} of ${files.length}`});
         const uploaded = await api.uploadAsset(file);
         assetIds.push(uploaded.asset?.id || uploaded.id || uploaded.assetId);
       }
+      renderTask({status:'queued',progress:0,title:'Starting composition',message:'Your media is ready. Preparing the score task.'});
       const response = await api.sendMessage(state.conversationId, { text, assetIds: assetIds.filter(Boolean), allowExternalProcessing: consentInput.checked, idempotencyKey: crypto.randomUUID?.() });
+      for(const file of files){const url=state.previewUrls.get(file);if(url)URL.revokeObjectURL(url);state.previewUrls.delete(file);}
+      state.files=state.files.filter(file=>!files.includes(file));renderFiles();composer.value='';
+      if(response?.conversation?.title){const conversation=state.conversations.find(item=>item.id===state.conversationId);if(conversation)conversation.title=response.conversation.title;renderConversations();}
       if (response?.task) renderTask(response.task);
       else if (response?.message) { state.messages.push(response.message); renderMessages(); }
     } catch (error) {
       state.messages.push({ role: "assistant", text: `I couldn't start that request: ${error.message || "Please try again."}` }); renderMessages();
-    } finally { send.disabled = false; }
+      if(!composer.value)composer.value=text;
+    } finally { send.disabled = false;attach.disabled=false;composer.disabled=false; }
   });
 
   api.listConversations?.().then((result) => { state.conversations = result.items || result || []; renderConversations(); }).catch(() => {});
   return {
     openConversation,
     getState: () => ({ conversationId: state.conversationId, messages: state.messages, task: state.task }),
-    destroy() { state.unsubscribe?.(); container.replaceChildren(); container.classList.remove("chat-workspace"); },
+    destroy() { state.unsubscribe?.();for(const file of state.files){const url=state.previewUrls.get(file);if(url)URL.revokeObjectURL(url);}container.replaceChildren(); container.classList.remove("chat-workspace"); },
   };
 }
 

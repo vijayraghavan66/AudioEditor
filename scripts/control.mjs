@@ -25,6 +25,7 @@ const spec={
  edit_cue:obj({id,name:str,time},['id']),
  set_loop:obj({start:time,end:time}),
  clear_loop:obj({}),
+ set_picture:obj({asset:{type:'string',pattern:'^[0-9a-f]{64}$'},start:time,duration:length},['asset']),
  set_session:obj({name:str,key:str,bpm:num(20,400),fps:num(1,120),master:num(0,2),duration:time},[]),
 };
 const revision={type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER};
@@ -111,6 +112,7 @@ function apply(project,operations,allowRemoval){
    case 'remove_clip':case 'remove_note':{if(allowRemoval!==true)throw Error('Removal requires explicit allowRemoval after user approval');const items=isNote?t.notes:t.clips;items.splice(items.indexOf(get(items,id,isNote?'note':'clip')),1);break;}
    case 'add_cue':insert(project.markers,{id:nextId(),...fields});break;
    case 'edit_cue':Object.assign(get(project.markers,id,'cue'),fields);break;
+   case 'set_picture':project.video={asset:fields.asset,start:fields.start??0,...(fields.duration===undefined?{}:{duration:fields.duration})};break;
    case 'set_loop':project.loop=fields;break;
    case 'clear_loop':project.loop=null;break;
    case 'set_session':Object.assign(project,fields);break;
@@ -187,10 +189,11 @@ export async function runTool(name,args={},actor='model'){
  const state=await request('project');
  if(state.revision!==args.revision)throw Error(`Revision conflict (current r${state.revision}). Read the project before retrying.`);
  const project=apply(state.project,args.operations,args.allowRemoval);
- const needsAssets=args.operations.some(o=>o.op==='place_audio'||(['add_track','set_midi_instrument'].includes(o.op)&&o.sampleMap));
+ const needsAssets=args.operations.some(o=>o.op==='place_audio'||o.op==='set_picture'||(['add_track','set_midi_instrument'].includes(o.op)&&o.sampleMap));
  const assets=needsAssets?await request('assets'):[];
  for(const op of args.operations){
   if(op.op==='place_audio'&&!assets.some(a=>a.id===op.asset&&a.type.startsWith('audio/')&&a.type!=='audio/midi'))throw Error(`Not a registered audio asset: ${op.asset}`);
+  if(op.op==='set_picture'&&!assets.some(a=>a.id===op.asset&&a.type.startsWith('video/')))throw Error(`Not a registered video asset: ${op.asset}`);
   if(['add_track','set_midi_instrument'].includes(op.op)&&op.sampleMap)for(const zone of op.sampleMap)if(!assets.some(a=>a.id===zone.asset&&a.type.startsWith('audio/')&&a.type!=='audio/midi'))throw Error(`Not a registered sample-map asset: ${zone.asset}`);
  }
  const {token}=await request('session');
