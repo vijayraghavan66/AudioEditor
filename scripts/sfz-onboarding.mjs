@@ -66,18 +66,22 @@ function parseSfz(text) {
   assert(regions.length > 0, 'SFZ has no <region> entries');
   return regions.map((region, index) => {
     assert(typeof region.sample === 'string' && region.sample.length > 0, `Region ${index + 1} has no sample= path`);
-    const integer = (key, fallback) => {
+    const integer = (key, fallback, max = 127) => {
       if (region[key] === undefined) return fallback;
-      assert(/^\d+$/.test(region[key]), `Region ${index + 1} ${key} must be an integer from 0 to 127`);
+      assert(/^\d+$/.test(region[key]), `Region ${index + 1} ${key} must be an integer from 0 to ${max}`);
       const value = Number(region[key]);
-      assert(value >= 0 && value <= 127, `Region ${index + 1} ${key} must be an integer from 0 to 127`);
+      assert(value >= 0 && value <= max, `Region ${index + 1} ${key} must be an integer from 0 to ${max}`);
       return value;
     };
     const key = integer('key', undefined);
     const low = integer('lokey', key ?? 0), high = integer('hikey', key ?? 127);
     const root = integer('pitch_keycenter', key ?? Math.round((low + high) / 2));
     assert(low <= high, `Region ${index + 1} has lokey above hikey`);
-    return { sample: region.sample, low, high, root, index };
+    const velocityLow = integer('lovel', 1), velocityHigh = integer('hivel', 127);
+    assert(velocityLow <= velocityHigh, `Region ${index + 1} has lovel above hivel`);
+    const articulation = region.articulation ?? region.art;
+    if (articulation !== undefined) assert(/^[a-z][a-z0-9_-]{0,31}$/i.test(articulation), `Region ${index + 1} articulation is invalid`);
+    return { sample: region.sample, low, high, root, velocityLow: (velocityLow - 1) / 126, velocityHigh: (velocityHigh - 1) / 126, ...(articulation ? { articulation: articulation.toLowerCase() } : {}), index };
   });
 }
 
@@ -120,16 +124,19 @@ export async function prepareSfzPack(packDirectory, sfzFile, bankName) {
     resolvedRegions.push({ ...region, source: sourcesByPath.get(source.packPath) });
   }
   assert(typeof bankName === 'string' && bankName.trim().length > 0 && bankName.length <= 80, 'Bank name must be 1–80 characters');
-  const roots = new Set();
+  const zones = new Set();
   const sampleMap = resolvedRegions.map(region => {
-    assert(!roots.has(region.root), `Multiple SFZ regions use root key ${region.root}; merge them or choose unique pitch_keycenter values`);
-    roots.add(region.root);
-    return { name: region.source.name, pitch: region.root, asset: region.source.sha256 };
+    const key = [region.root,region.low,region.high,region.velocityLow,region.velocityHigh,region.articulation ?? ''].join(':');
+    assert(!zones.has(key), `Multiple SFZ regions define the same sample zone at root key ${region.root}`);
+    zones.add(key);
+    return { name: region.source.name, pitch: region.root, lowPitch: region.low, highPitch: region.high,
+      velocityLow: region.velocityLow, velocityHigh: region.velocityHigh,
+      ...(region.articulation ? { articulation: region.articulation } : {}), asset: region.source.sha256 };
   });
   const sources = [...sourcesByPath.values()].map(({ real, ...row }) => row);
   const bank = { [bankName.trim()]: sampleMap };
   const track = { kind: 'midi', instrument: 'sample', sampleBank: bankName.trim(), sampleMap };
-  return { bankName: bankName.trim(), bank, track, sources, regions: resolvedRegions.map(({ sample, low, high, root, source }) => ({ sample: source.file, low, high, root, asset: source.sha256 })) };
+  return { bankName: bankName.trim(), bank, track, sources, regions: resolvedRegions.map(({ sample, low, high, root, velocityLow, velocityHigh, articulation, source }) => ({ sample: source.file, low, high, root, velocityLow, velocityHigh, ...(articulation ? { articulation } : {}), asset: source.sha256 })) };
 }
 
 /** Upload prepared source files to the local Studio API using the normal asset registry. */
