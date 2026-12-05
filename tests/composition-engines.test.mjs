@@ -89,3 +89,14 @@ test('aborts a running composition CLI process', async t => {
   controller.abort(new DOMException('cancelled', 'AbortError'));
   await assert.rejects(pending, /cancelled/);
 });
+
+test('terminates a composition CLI whose stdout exceeds the response limit', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cinescore-engine-cli-output-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cliPath = join(dir, 'oversize.mjs');
+  await writeFile(cliPath, `process.stdout.write('x'.repeat(2_100_000));`);
+  const engine = (await loadCompositionEngineModules({
+    modules: {}, cwd: dir, commands: { oversize: { command: process.execPath, args: [cliPath] } },
+  })).get('oversize');
+  await assert.rejects(engine.generateNotes({}), /CLI output exceeded/);
+});

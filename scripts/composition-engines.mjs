@@ -74,11 +74,16 @@ function createCliAdapter(id, config, cwd) {
           cleanup();
           if (error) reject(error); else resolveResult(value);
         };
+        const terminate = () => {
+          child.kill('SIGTERM');
+          if (!killTimer) {
+            killTimer = setTimeout(() => child.kill('SIGKILL'), 500);
+            killTimer.unref?.();
+          }
+        };
         const abort = () => {
           const reason = signal?.reason ?? new DOMException('Aborted', 'AbortError');
-          child.kill('SIGTERM');
-          killTimer = setTimeout(() => child.kill('SIGKILL'), 500);
-          killTimer.unref?.();
+          terminate();
           finish(reason);
         };
         signal?.addEventListener('abort', abort, { once: true });
@@ -86,7 +91,7 @@ function createCliAdapter(id, config, cwd) {
         child.stdout.on('data', chunk => {
           stdoutBytes += chunk.length;
           if (stdoutBytes > MAX_RESPONSE_BYTES) {
-            child.kill('SIGTERM');
+            terminate();
             finish(new RangeError(`Composition engine ${id} CLI output exceeded ${MAX_RESPONSE_BYTES} bytes`));
           } else stdout.push(chunk);
         });
