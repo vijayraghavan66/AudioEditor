@@ -31,6 +31,17 @@ The input contains the scene brief, production profile, seed, and current draft 
 
 Modules are trusted local code loaded into the CineScore server process. Keep heavyweight engines in their own local HTTP service or subprocess and let the adapter speak only to that configured endpoint. This keeps model dependencies and licensing separate from the studio runtime. Never configure a provider endpoint that can access the public internet unless the user explicitly intends that data flow.
 
+### Direct local CLI adapter
+
+For engines that expose a command line, configure `CINESCORE_COMPOSITION_ENGINE_COMMANDS` as a JSON object. CineScore starts the executable directly with `shell: false`, sends one JSON request on stdin, and expects one JSON array of symbolic tracks on stdout. Arguments are passed as an array; shell expansion and command interpolation are not performed.
+
+```sh
+export CINESCORE_COMPOSITION_ENGINE_COMMANDS='{"text2midi":{"command":"python3","args":["./adapters/text2midi_bridge.py"],"cwd":"./engines/text2midi","name":"Text2MIDI","capabilities":["compose","symbolic-notes"]}}'
+npm start
+```
+
+The bridge owns engine-specific prompt formatting, MIDI decoding, and normalization to the same track shape as the module contract. Configure paths relative to the CineScore working directory. The child receives only `PATH`, home/temp variables, `VIRTUAL_ENV`, and names explicitly listed in its `env` allowlist; it does not inherit the studio's full environment by default. CLI output is capped at 2 MiB, stderr diagnostics at 64 KiB, and the normal engine timeout and abort controls terminate the child process. Treat the configured executable and bridge as trusted local code. Do not enable optional provider access to the public internet unless that data flow is intended.
+
 ## Engine interoperability
 
 - **Tonefold** is a standalone composition application with its own MIDI-capable core and CLI. Use an adapter or export/import bridge around an installed build; do not link its GPL-3.0 code into CineScore or copy its implementation. Its repository describes the core/CLI split and license in the [official project README](https://github.com/vkfolio/tonefold).
